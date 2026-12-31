@@ -1,0 +1,268 @@
+//! Drives the real interface without a window. Screenshots of each step are
+//! written to `target/interface/`.
+
+use eframe::egui::{self, Vec2, vec2};
+use egui_kittest::{Harness, kittest::Queryable as _};
+use fisheye_processor::app::App;
+use fisheye_processor::batch::Options;
+use fisheye_processor::geometry::Projection;
+use fisheye_processor::settings::Mode;
+use fisheye_processor::{export::Format, import};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+type Ui = Harness<'static, Option<App>>;
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn start() -> Ui {
+    let mut ui = Harness::builder().with_size(vec2(1200.0, 1000.0)).wgpu().build_ui_state(
+        |ui, app: &mut Option<App>| app.get_or_insert_with(|| App::new(ui.ctx()).unwrap()).show(ui),
+        None,
+    );
+    ui.run_steps(2);
+    ui
+}
+
+fn app(ui: &mut Ui) -> &mut App {
+    ui.state_mut().as_mut().unwrap()
+}
+
+/// Steps until background work is finished.
+fn settle(ui: &mut Ui) {
+    let start = Instant::now();
+    ui.run_steps(3);
+    while app(ui).busy() {
+        assert!(start.elapsed() < Duration::from_secs(30), "background work never finished");
+        std::thread::sleep(Duration::from_millis(5));
+        ui.run_steps(1);
+    }
+    ui.run_steps(3);
+}
+
+fn open(ui: &mut Ui, path: &Path) {
+    app(ui).import(path.to_owned());
+    settle(ui);
+}
+
+fn screenshot(ui: &mut Ui, name: &str) -> image::RgbaImage {
+    let picture = ui.render().unwrap();
+    let folder = root().join("target/interface");
+    std::fs::create_dir_all(&folder).unwrap();
+    picture.save(folder.join(name).with_extension("png")).unwrap();
+    picture
+}
+
+fn drag(ui: &mut Ui, from: egui::Pos2, by: Vec2) {
+    ui.drag_at(from);
+    ui.run_steps(1);
+    ui.hover_at(from + by / 2.0);
+    ui.run_steps(1);
+    ui.hover_at(from + by);
+    ui.run_steps(1);
+    ui.drop_at(from + by);
+    ui.run_steps(2);
+}
+
+#[test]
+fn empty_window() {
+    let mut ui = start();
+    screenshot(&mut ui, "1-empty");
+    assert!(ui.query_by_label("Detection Circle Adjustment").is_none());
+}
+
+/// Middle of the picture on the right.
+const PICTURE: egui::Pos2 = egui::pos2(800.0, 545.0);
+
+fn scroll(ui: &mut Ui, at: egui::Pos2, lines: f32) {
+    ui.hover_at(at);
+    ui.run_steps(1);
+    ui.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, lines * 20.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    ui.run_steps(20);
+}
+
+fn wait_for_undo_step(ui: &mut Ui) {
+    ui.run_steps(40);
+}
+
+#[test]
+fn virtual_camera() {
+    let mut ui = start();
+    open(&mut ui, &root().join("tests/fixtures/source.png"));
+    let circle = app(&mut ui).settings.circle.unwrap();
+    assert!((circle.radius - 285.0).abs() < 4.0 && (circle.center[0] - 450.0).abs() < 3.0, "{circle:?}");
+    let before = screenshot(&mut ui, "2-virtual-camera");
+
+    // The picture follows the pointer: what was in the middle moves with it.
+    drag(&mut ui, PICTURE, vec2(120.0, 60.0));
+    let s = app(&mut ui).settings;
+    let moved = s.camera_view().project_dome_point([0.0, 1.0, 0.0]).unwrap();
+    assert!(moved[0] > 0.2 && moved[1] < -0.1, "{moved:?}");
+    assert_ne!(before, screenshot(&mut ui, "3-aimed"));
+
+    scroll(&mut ui, PICTURE, 5.0);
+    assert!(app(&mut ui).settings.focal_length > 26.0);
+
+    // Correction finds a distortion and changes the picture.
+    ui.get_by_label("AI Rectilinear Processing").click();
+    settle(&mut ui);
+    assert!(app(&mut ui).settings.correct);
+    let corrected = screenshot(&mut ui, "4-corrected");
+    app(&mut ui).settings.strength = 5.0;
+    settle(&mut ui);
+    assert_ne!(corrected, screenshot(&mut ui, "5-corrected-more"));
+}
+
+#[test]
+fn straight_lines_level_and_grid() {
+    let mut ui = start();
+    open(&mut ui, &root().join("tests/fixtures/source.png"));
+    ui.get_by_label("Straight Lines").click();
+    settle(&mut ui);
+    assert_eq!(app(&mut ui).settings.projection, Projection::Straight);
+    assert!(ui.query_by_label("AI Rectilinear Processing").is_none());
+    app(&mut ui).settings.roll = 15.0;
+    app(&mut ui).settings.rotation = [0.5, 0.2];
+    ui.get_by_label("Grid").click();
+    settle(&mut ui);
+    screenshot(&mut ui, "10-straight-level-grid");
+    ui.get_by_label("Re-center").click();
+    settle(&mut ui);
+    let s = app(&mut ui).settings;
+    assert_eq!((s.roll, s.rotation), (0.0, [0.0; 2]));
+}
+
+#[test]
+fn undo_and_redo() {
+    let mut ui = start();
+    open(&mut ui, &root().join("tests/fixtures/source.png"));
+    let original = app(&mut ui).settings;
+    drag(&mut ui, PICTURE, vec2(100.0, 0.0));
+    wait_for_undo_step(&mut ui);
+    let aimed = app(&mut ui).settings;
+    ui.get_by_label("Reset All").click();
+    wait_for_undo_step(&mut ui);
+    assert_eq!(app(&mut ui).settings.rotation, [0.0; 2]);
+
+    ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    ui.run_steps(2);
+    assert_eq!(app(&mut ui).settings, aimed);
+    ui.get_by_label("Undo").click();
+    ui.run_steps(2);
+    assert_eq!(app(&mut ui).settings, original);
+    ui.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
+    ui.run_steps(2);
+    assert_eq!(app(&mut ui).settings, aimed);
+}
+
+#[test]
+fn circle_editor() {
+    let mut ui = start();
+    open(&mut ui, &root().join("tests/fixtures/source.png"));
+    let found = app(&mut ui).settings.circle.unwrap();
+    ui.get_by_label("Adjust Circle").click();
+    settle(&mut ui);
+    // The photo is 900 wide and shown 720 wide.
+    drag(&mut ui, PICTURE + vec2(30.0, 0.0), vec2(40.0, -16.0));
+    let moved = app(&mut ui).settings.circle.unwrap();
+    assert!((moved.center[0] - found.center[0] - 50.0).abs() < 2.0, "{moved:?}");
+    assert!((moved.center[1] - found.center[1] + 20.0).abs() < 2.0, "{moved:?}");
+    assert_eq!(moved.radius, found.radius);
+    let edge = PICTURE + vec2(40.0 + moved.radius * 0.8, -16.0);
+    drag(&mut ui, edge, vec2(-40.0, 0.0));
+    let shrunk = app(&mut ui).settings.circle.unwrap();
+    assert!((shrunk.radius - found.radius + 50.0).abs() < 3.0, "{shrunk:?}");
+    screenshot(&mut ui, "11-circle");
+    ui.get_by_label("Automatic").click();
+    ui.run_steps(2);
+    assert_eq!(app(&mut ui).settings.circle, Some(found));
+    ui.get_by_label("Finish").click();
+    settle(&mut ui);
+}
+
+#[test]
+fn folder_export() {
+    let to = root().join("target/interface/folder");
+    let _ = std::fs::remove_dir_all(&to);
+    std::fs::create_dir_all(&to).unwrap();
+    let mut ui = start();
+    let photo = root().join("tests/fixtures/source.png");
+    open(&mut ui, &photo);
+    ui.get_by_label("Export Folder").click();
+    ui.run_steps(3);
+    screenshot(&mut ui, "12-folder");
+    ui.get_by_label("Cancel").click();
+    ui.run_steps(3);
+    let options = Options { format: Format::Jpeg(90), location: false };
+    app(&mut ui).export_batch(vec![photo.clone(), photo], to.clone(), options);
+    settle(&mut ui);
+    assert!(matches!(app(&mut ui).notice(), Some(Ok(t)) if t == "Exported 2 of 2 photos."));
+    assert!(to.join("source_extract.jpg").exists() && to.join("source_extract 2.jpg").exists());
+}
+
+#[test]
+fn panorama() {
+    let mut ui = start();
+    open(&mut ui, &root().join("tests/fixtures/source.png"));
+    ui.get_by_label("Panorama").click();
+    settle(&mut ui);
+    assert_eq!(app(&mut ui).settings.mode, Mode::Panorama);
+    let before = screenshot(&mut ui, "6-panorama");
+    app(&mut ui).settings.panorama_fov = 60.0;
+    settle(&mut ui);
+    assert_ne!(before, screenshot(&mut ui, "7-panorama-60"));
+
+    drag(&mut ui, PICTURE, vec2(0.0, 60.0));
+    settle(&mut ui);
+    // 60 points of a picture about 286 points and 60 degrees tall.
+    let tilt = app(&mut ui).settings.panorama_tilt;
+    assert!((tilt - 12.6).abs() < 0.5, "{tilt}");
+    screenshot(&mut ui, "13-panorama-up");
+    scroll(&mut ui, PICTURE, 5.0);
+    assert!(app(&mut ui).settings.panorama_fov < 60.0);
+}
+
+#[test]
+fn exports_at_full_resolution() {
+    let folder = root().join("target/interface/exports");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut ui = start();
+    open(&mut ui, &root().join("tests/fixtures/source.png"));
+    ui.get_by_label("Export Image").click();
+    ui.run_steps(3);
+    screenshot(&mut ui, "8-export");
+    ui.get_by_label("Cancel").click();
+    ui.run_steps(3);
+
+    // The photo is 900 x 600, so the long side is 900 whatever the window size.
+    app(&mut ui).export(folder.join("camera"), Options { format: Format::Png, location: false });
+    settle(&mut ui);
+    assert!(matches!(app(&mut ui).notice(), Some(Ok(_))), "{:?}", app(&mut ui).notice());
+    assert_eq!(import::load(&folder.join("camera.png")).unwrap().dimensions(), (900, 675));
+
+    app(&mut ui).settings.mode = Mode::Panorama;
+    app(&mut ui).export(folder.join("panorama.jpg"), Options { format: Format::Jpeg(90), location: false });
+    settle(&mut ui);
+    assert_eq!(import::load(&folder.join("panorama.jpg")).unwrap().height(), 332);
+}
+
+#[test]
+fn reports_problems() {
+    let mut ui = start();
+    open(&mut ui, &root().join("Cargo.toml"));
+    assert!(matches!(app(&mut ui).notice(), Some(Err(e)) if e.contains("Cargo.toml")));
+    open(&mut ui, &root().join("tests/fixtures/source.png"));
+    assert!(app(&mut ui).notice().is_none());
+    app(&mut ui).export(PathBuf::from("/nonexistent/folder/a.png"), Options { format: Format::Png, location: false });
+    settle(&mut ui);
+    assert!(matches!(app(&mut ui).notice(), Some(Err(_))));
+    screenshot(&mut ui, "9-error");
+}
