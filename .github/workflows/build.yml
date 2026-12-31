@@ -33,7 +33,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y mesa-vulkan-drivers xvfb imagemagick x11-utils libxkbcommon-x11-0 libxcursor1 libxi6
       - name: Test
-        run: cargo test --locked --no-fail-fast
+        # One test at a time on Windows: without a graphics card, its drawing
+        # software crashes when two tests use it at the same moment.
+        run: cargo test --locked --no-fail-fast ${{ matrix.system == 'windows' && '-- --test-threads=1' || '' }}
       - name: Lint
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build

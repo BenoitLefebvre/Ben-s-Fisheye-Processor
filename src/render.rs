@@ -32,6 +32,22 @@ impl Renderer {
         pollster::block_on(Self::create())
     }
 
+    /// The renderer to use next to a window drawn with this device.
+    ///
+    /// Without a graphics card, Windows draws with WARP, which crashes when two
+    /// devices compile shaders at the same moment. One shared device takes turns.
+    pub fn beside(
+        adapter: &wgpu::Adapter,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<Self, String> {
+        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            Self::with_device(device.clone(), queue.clone())
+        } else {
+            Self::new()
+        }
+    }
+
     async fn create() -> Result<Self, String> {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
@@ -50,6 +66,10 @@ impl Renderer {
             })
             .await
             .map_err(|e| format!("The graphics card could not be opened: {e}"))?;
+        Self::with_device(device, queue)
+    }
+
+    fn with_device(device: wgpu::Device, queue: wgpu::Queue) -> Result<Self, String> {
 
         let photo_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("photo"),

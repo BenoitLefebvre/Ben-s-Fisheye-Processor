@@ -1,37 +1,29 @@
-# Temporary: finds out why the app crashes on Windows.
+# Temporary: launches the app many times, with and without the crash fix.
 name: Diagnose
 on: push
 permissions:
   contents: read
 jobs:
-  crash:
+  launch:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+        version: [before, after]
     runs-on: windows-latest
     timeout-minutes: 30
-    env:
-      CARGO_PROFILE_RELEASE_DEBUG: "1"
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.version == 'before' && '9758e7ace8455b81e68f7a5ecd2c61a3b5b9db2c' || github.sha }}
       - run: cargo build --locked --release
-      - name: Run
+      - name: Launch
         shell: pwsh
         run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          $exe = "target\release\fisheye-processor.exe"
-          $photo = "tests\fixtures\source.png"
-          function Try-App($label, $file) {
-            $a = if ($file) { Start-Process $exe -ArgumentList $file -PassThru } else { Start-Process $exe -PassThru }
+          $crashed = 0; $codes = @()
+          1..80 | % {
+            $a = Start-Process target\release\fisheye-processor.exe -ArgumentList tests\fixtures\source.png -PassThru
             $null = $a.Handle
-            if ($a.WaitForExit(8000)) { "{0}: closed after {1:n1}s, code {2:X}" -f $label, ($a.ExitTime - $a.StartTime).TotalSeconds, $a.ExitCode }
-            else { $a.Refresh(); "{0}: still open, window '{1}'" -f $label, $a.MainWindowTitle; Stop-Process $a }
+            if ($a.WaitForExit(5000)) { $crashed++; $codes += "{0:X}" -f $a.ExitCode } else { Stop-Process $a }
           }
-          1..6 | % { Try-App "photo $_" $photo }
-          1..4 | % { Try-App "no photo $_" $null }
-          $env:_NT_SYMBOL_PATH = "srv*C:\sym*https://msdl.microsoft.com/download/symbols;$PWD\target\release"
-          $cdb = "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
-          foreach ($n in 1..4) {
-            "=== debugger $n"
-            $p = Start-Process $cdb -ArgumentList "-g -G -lines -logo cdb$n.txt -c `".lastevent; .ecxr; kn 50; ~*kn 30; q`" $exe $photo" -PassThru
-            if (-not $p.WaitForExit(90000)) { "did not crash"; taskkill /T /F /PID $p.Id }
-            if (Select-String -Quiet "c0000005" "cdb$n.txt") { Get-Content "cdb$n.txt" | Select-String -NotMatch "ModLoad"; break }
-          }
-          exit 0
+          "RESULT ${{ matrix.version }}: $crashed of 80 launches crashed $codes"
