@@ -5,7 +5,7 @@ use eframe::egui::{self, Vec2, vec2};
 use egui_kittest::{Harness, kittest::Queryable as _};
 use fisheye_processor::app::App;
 use fisheye_processor::batch::Options;
-use fisheye_processor::geometry::Projection;
+use fisheye_processor::geometry::{EdgeAim, Lens, Projection, Side};
 use fisheye_processor::settings::Mode;
 use fisheye_processor::{export::Format, import};
 use std::path::{Path, PathBuf};
@@ -149,6 +149,77 @@ fn straight_lines_level_and_grid() {
     settle(&mut ui);
     let s = app(&mut ui).settings;
     assert_eq!((s.roll, s.rotation), (0.0, [0.0; 2]));
+}
+
+#[test]
+fn lines_upright_at_the_edge() {
+    let mut ui = start();
+    open(&mut ui, &root().join("tests/fixtures/source.png"));
+    assert!(ui.query_by_label("Keep Lines Upright").is_none());
+    ui.get_by_label("Straight Lines").click();
+    settle(&mut ui);
+    ui.get_by_label("Keep Lines Upright").click();
+    settle(&mut ui);
+    // The edge starts on the picture's lower border.
+    let s = app(&mut ui).settings;
+    assert!(s.slides() && s.edge.height.is_none());
+    let bottom = s.camera_view().project_dome_point([1.0, 0.0, 0.0]).unwrap();
+    assert!(bottom[0].abs() < 1e-3 && (bottom[1] + 1.0).abs() < 1e-3, "{bottom:?}");
+    screenshot(&mut ui, "14-upright-bottom");
+
+    // Slide up and along the edge, then back until it snaps.
+    drag(&mut ui, PICTURE, vec2(-80.0, 100.0));
+    let s = app(&mut ui).settings;
+    assert!(s.edge.height.unwrap() > s.edge_half() && s.edge.azimuth > 0.05, "{:?}", s.edge);
+    screenshot(&mut ui, "15-upright-slid");
+    drag(&mut ui, PICTURE, vec2(0.0, -96.0));
+    assert_eq!(app(&mut ui).settings.edge.height, None);
+    drag(&mut ui, PICTURE, vec2(0.0, 60.0));
+    ui.get_by_label("Touch Border").click();
+    settle(&mut ui);
+    assert_eq!(app(&mut ui).settings.edge.height, None);
+    // The edge stays on the border when zooming.
+    scroll(&mut ui, PICTURE, 5.0);
+    let s = app(&mut ui).settings;
+    assert!(s.focal_length > 26.0 && s.edge.height.is_none());
+
+    ui.get_by_label("Right").click();
+    settle(&mut ui);
+    screenshot(&mut ui, "16-upright-right");
+    // Dragging the hemisphere works too.
+    let before = app(&mut ui).settings.edge;
+    drag(&mut ui, egui::pos2(200.0, 520.0), vec2(40.0, 30.0));
+    let after = app(&mut ui).settings.edge;
+    assert!(after != before, "{after:?}");
+    ui.get_by_label("Re-center").click();
+    settle(&mut ui);
+    assert_eq!(app(&mut ui).settings.edge, EdgeAim::new(Side::Right));
+
+    // Back to tilting, still pointing the same way.
+    ui.get_by_label("Keep Lines Upright").click();
+    settle(&mut ui);
+    let s = app(&mut ui).settings;
+    assert!(!s.slides() && s.rotation[0] < -0.5, "{:?}", s.rotation);
+}
+
+#[test]
+fn lens_is_remembered_and_survives_a_reset() {
+    let file = root().join("target/interface/lens.txt");
+    let _ = std::fs::remove_file(&file);
+    let mut ui = start();
+    app(&mut ui).remember_in(file.clone());
+    open(&mut ui, &root().join("tests/fixtures/source.png"));
+    let before = screenshot(&mut ui, "17-lens-usual");
+    app(&mut ui).settings.lens = Lens::Equisolid;
+    settle(&mut ui);
+    assert_ne!(before, screenshot(&mut ui, "18-lens-equisolid"));
+    ui.get_by_label("Reset All").click();
+    settle(&mut ui);
+    assert_eq!(app(&mut ui).settings.lens, Lens::Equisolid);
+
+    let mut ui = start();
+    app(&mut ui).remember_in(file);
+    assert_eq!(app(&mut ui).settings.lens, Lens::Equisolid);
 }
 
 #[test]

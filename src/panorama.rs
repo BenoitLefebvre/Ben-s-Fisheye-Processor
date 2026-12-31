@@ -1,6 +1,6 @@
 //! Panorama: sweep a narrow camera across the dome and blend the frames.
 
-use crate::geometry::{Circle, View};
+use crate::geometry::{Fisheye, View};
 use crate::render::{Photo, Renderer};
 use image::RgbaImage;
 use rayon::prelude::*;
@@ -56,8 +56,7 @@ pub fn preview_height(fov: f32, max_width: f32, max_height: f32) -> u32 {
 pub fn render(
     renderer: &Renderer,
     photo: &Photo,
-    circle: Circle,
-    image_rotation: f32,
+    fisheye: Fisheye,
     tilt: f32,
     fov: f32,
     height: u32,
@@ -79,7 +78,7 @@ pub fn render(
     for i in 0..=layout.frames {
         let current = if i < layout.frames {
             let view = View::panorama_frame(i as f32 * layout.step, tilt, fov);
-            Some(renderer.render(photo, circle, image_rotation, &view, layout.frame_width, height)?)
+            Some(renderer.render(photo, fisheye, &view, layout.frame_width, height)?)
         } else {
             None
         };

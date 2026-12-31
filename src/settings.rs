@@ -1,7 +1,9 @@
 //! Everything the user can set, how it turns into a picture, and undo.
 
 use crate::correction::{self, Distortion};
-use crate::geometry::{self, AspectRatio, Circle, Orientation, Projection, View};
+use crate::geometry::{
+    self, AspectRatio, Circle, EdgeAim, Fisheye, Lens, Orientation, Projection, Side, View,
+};
 use crate::panorama;
 use crate::render::{Photo, Renderer};
 use image::RgbaImage;
@@ -20,6 +22,8 @@ pub struct Settings {
     pub mode: Mode,
     /// Where the fisheye circle is; the usual place if unknown.
     pub circle: Option<Circle>,
+    /// The kind of lens that took the photo.
+    pub lens: Lens,
     /// Turns the photo, in degrees.
     pub image_rotation: f32,
     /// Where the virtual camera points: rotation of the hemisphere around X
@@ -28,6 +32,10 @@ pub struct Settings {
     /// Levels the horizon, in degrees.
     pub roll: f32,
     pub projection: Projection,
+    /// Slides the frame instead of tilting the camera, for the straight
+    /// projection only. `edge` then replaces `rotation`.
+    pub upright: bool,
+    pub edge: EdgeAim,
     pub focal_length: f32,
     pub orientation: Orientation,
     pub aspect: AspectRatio,
@@ -44,10 +52,13 @@ impl Default for Settings {
         Self {
             mode: Mode::VirtualCamera,
             circle: None,
+            lens: Lens::default(),
             image_rotation: 0.0,
             rotation: [0.0; 2],
             roll: 0.0,
             projection: Projection::Natural,
+            upright: false,
+            edge: EdgeAim::new(Side::Bottom),
             focal_length: 24.0,
             orientation: Orientation::Landscape,
             aspect: AspectRatio::FourThree,
@@ -64,13 +75,61 @@ impl Settings {
         self.circle.unwrap_or_else(|| Circle::for_image(size.0, size.1))
     }
 
+    fn fisheye(&self, size: (u32, u32)) -> Fisheye {
+        Fisheye { circle: self.circle_for(size), lens: self.lens, rotation: self.image_rotation }
+    }
+
     /// Width divided by height of the virtual camera's picture.
     pub fn camera_aspect(&self) -> f32 {
         self.aspect.oriented(self.orientation)
     }
 
+    /// Whether the camera slides its frame along the hemisphere's edge.
+    pub fn slides(&self) -> bool {
+        self.upright && self.projection == Projection::Straight
+    }
+
+    /// Half the size of a sliding frame across the edge.
+    pub fn edge_half(&self) -> f32 {
+        self.edge.half(self.focal_length, self.camera_aspect())
+    }
+
+    /// Switches between turning and sliding, pointing the same way.
+    pub fn set_upright(&mut self, upright: bool) {
+        if upright && !self.upright {
+            self.edge = EdgeAim::from_rotation(self.rotation);
+        } else if !upright && self.upright {
+            self.rotation = self.edge.to_rotation(self.edge_half());
+        }
+        self.upright = upright;
+    }
+
     pub fn camera_view(&self) -> View {
+        if self.slides() {
+            return View::sliding(self.edge, self.roll, self.focal_length, self.camera_aspect());
+        }
         View::virtual_camera(self.projection, self.rotation, self.roll, self.focal_length)
+    }
+
+    /// The hemisphere from outside, with the camera's aim in the middle.
+    pub fn hemisphere_view(&self) -> View {
+        if self.mode == Mode::Panorama {
+            // Panoramas have their own aim.
+            View::hemisphere([0.0; 2])
+        } else if self.slides() {
+            View::hemisphere_sliding(self.edge, self.edge_half())
+        } else {
+            View::hemisphere(self.rotation)
+        }
+    }
+
+    pub fn render_hemisphere(
+        &self,
+        renderer: &Renderer,
+        photo: &Photo,
+        (width, height): (u32, u32),
+    ) -> Result<RgbaImage, String> {
+        renderer.render(photo, self.fisheye(photo.size), &self.hemisphere_view(), width, height)
     }
 
     pub fn corrects(&self) -> bool {
@@ -84,8 +143,7 @@ impl Settings {
         photo: &Photo,
         (width, height): (u32, u32),
     ) -> Result<RgbaImage, String> {
-        let circle = self.circle_for(photo.size);
-        renderer.render(photo, circle, self.image_rotation, &self.camera_view(), width, height)
+        renderer.render(photo, self.fisheye(photo.size), &self.camera_view(), width, height)
     }
 
     pub fn render_panorama(
@@ -94,9 +152,8 @@ impl Settings {
         photo: &Photo,
         height: u32,
     ) -> Result<RgbaImage, String> {
-        let circle = self.circle_for(photo.size);
-        let (spin, tilt) = (self.image_rotation, self.panorama_tilt);
-        panorama::render(renderer, photo, circle, spin, tilt, self.panorama_fov, height)
+        let fisheye = self.fisheye(photo.size);
+        panorama::render(renderer, photo, fisheye, self.panorama_tilt, self.panorama_fov, height)
     }
 
     pub fn analyze(&self, renderer: &Renderer, photo: &Photo) -> Result<Distortion, String> {

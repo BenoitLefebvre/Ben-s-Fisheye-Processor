@@ -3,11 +3,13 @@
 use crate::batch::{self, Batch, Options, Report};
 use crate::correction::{self, Distortion};
 use crate::export::{self, Format};
-use crate::geometry::{self, AspectRatio, Circle, Orientation, Projection, Vec3, View};
+use crate::geometry::{
+    self, AspectRatio, Circle, EdgeAim, Lens, Orientation, Projection, Side, Vec3, View,
+};
 use crate::metadata::Metadata;
 use crate::render::{Photo, Renderer};
 use crate::settings::{History, Mode, Settings};
-use crate::{detect, import, panorama};
+use crate::{detect, import, panorama, preferences};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke,
     TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
@@ -134,6 +136,8 @@ pub struct App {
     batch_dialog: Option<BatchDialog>,
     batch: Option<BatchJob>,
     notice: Option<Result<String, String>>,
+    /// Where the lens is remembered, and what was last saved there.
+    remembered: Option<(PathBuf, Lens)>,
     sender: mpsc::Sender<Message>,
     receiver: mpsc::Receiver<Message>,
 }
@@ -176,9 +180,29 @@ impl App {
             batch_dialog: None,
             batch: None,
             notice: None,
+            remembered: None,
             sender,
             receiver,
         })
+    }
+
+    /// Uses the lens saved in this file, and saves it there when it changes.
+    pub fn remember_in(&mut self, file: PathBuf) {
+        self.settings.lens = preferences::load(&file);
+        self.history.restart(self.settings);
+        self.remembered = Some((file, self.settings.lens));
+    }
+
+    fn save_lens(&mut self) {
+        let lens = self.settings.lens;
+        if let Some((file, saved)) = &mut self.remembered
+            && *saved != lens
+        {
+            *saved = lens;
+            if let Err(error) = preferences::save(file, lens) {
+                self.notice = Some(Err(format!("The lens could not be remembered: {error}")));
+            }
+        }
     }
 
     /// True while background work is running.
@@ -377,6 +401,7 @@ impl App {
 
         if self.loaded.is_some() {
             let (held, now) = ui.input(|i| (i.pointer.any_down(), i.time));
+            self.save_lens();
             if self.history.observe(self.settings, held, now) {
                 self.ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
@@ -500,13 +525,15 @@ impl App {
             ui.horizontal(|ui| {
                 if ui.button("Re-center").on_hover_text("Point back at the middle of the photo").clicked() {
                     self.settings.rotation = [0.0; 2];
+                    self.settings.edge = EdgeAim::new(self.settings.edge.side);
                     self.settings.roll = 0.0;
                     self.settings.panorama_tilt = 0.0;
                 }
-                if ui.button("Reset All").on_hover_text("Everything except the circle").clicked() {
+                if ui.button("Reset All").on_hover_text("Everything except the circle and the lens").clicked() {
                     self.settings = Settings {
                         mode: self.settings.mode,
                         circle: self.settings.circle,
+                        lens: self.settings.lens,
                         ..Default::default()
                     };
                     self.distortion = None;
@@ -543,6 +570,20 @@ impl App {
         ends(ui, "-", "+", |ui| {
             slider(ui, "Circle Size", &mut circle.radius, min, max);
         });
+        ui.horizontal(|ui| {
+            let label = ui.weak("Lens Type").id;
+            egui::ComboBox::from_id_salt("lens")
+                .width(170.0)
+                .selected_text(self.settings.lens.label())
+                .show_ui(ui, |ui| {
+                    for lens in Lens::ALL {
+                        ui.selectable_value(&mut self.settings.lens, lens, lens.label());
+                    }
+                })
+                .response
+                .labelled_by(label)
+                .on_hover_text("If straight lines look bent with Straight Lines, try another type");
+        });
         self.settings.circle = Some(circle);
     }
 
@@ -552,6 +593,36 @@ impl App {
             (Projection::Natural, "Natural"),
             (Projection::Straight, "Straight Lines"),
         ]);
+        if s.projection == Projection::Straight {
+            ui.horizontal(|ui| {
+                let mut upright = s.upright;
+                ui.checkbox(&mut upright, "Keep Lines Upright").on_hover_text(
+                    "Slides the frame along the hemisphere's edge instead of tilting the camera",
+                );
+                s.set_upright(upright);
+                if s.edge.height.is_some() && upright {
+                    let button = ui.button("Touch Border");
+                    if button.on_hover_text("Put the hemisphere's edge on the picture's border").clicked() {
+                        s.edge.height = None;
+                    }
+                }
+            });
+        }
+        if s.slides() {
+            ui.horizontal(|ui| {
+                ui.weak("Hemisphere Edge");
+                for (side, label) in [
+                    (Side::Bottom, "Bottom"),
+                    (Side::Left, "Left"),
+                    (Side::Right, "Right"),
+                    (Side::Top, "Top"),
+                ] {
+                    if ui.selectable_label(s.edge.side == side, label).clicked() {
+                        s.edge = EdgeAim::new(side);
+                    }
+                }
+            });
+        }
         let angle = geometry::angle_of_view(s.focal_length);
         ui.weak(format!("Lens Focal Length: {:.0}mm - FOV: {angle:.1}°", s.focal_length));
         ends(ui, "24mm", "200mm", |ui| {
@@ -658,13 +729,10 @@ impl App {
         let sense = if camera_mode && self.loaded.is_some() { Sense::drag() } else { Sense::hover() };
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), HEMISPHERE_HEIGHT), sense);
-        // Panoramas have their own aim, shown by the outline.
-        let aim = |s: &Settings| if camera_mode { s.rotation } else { [0.0; 2] };
         if camera_mode {
-            let view = View::hemisphere(aim(&self.settings));
-            self.drag_dome(&response, rect, &view);
+            self.drag_dome(&response, rect, &self.settings.hemisphere_view(), false);
         }
-        let view = View::hemisphere(aim(&self.settings));
+        let view = self.settings.hemisphere_view();
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
 
@@ -675,9 +743,7 @@ impl App {
         let size = pixels(ui, rect.size());
         let key = PreviewKey { settings: self.settings, distortion: None, size };
         if self.hemisphere.key != Some(key) {
-            let circle = self.settings.circle_for(loaded.photo.size);
-            let rotation = self.settings.image_rotation;
-            match self.renderer.render(&loaded.photo, circle, rotation, &view, size.0, size.1) {
+            match self.settings.render_hemisphere(&self.renderer, &loaded.photo, size) {
                 Ok(image) => self.hemisphere.set(&self.ctx, key, &image),
                 Err(error) => {
                     self.hemisphere.key = Some(key);
@@ -701,8 +767,8 @@ impl App {
     }
 
     /// Turns the camera so the point under the pointer when the drag started
-    /// stays under it.
-    fn drag_dome(&mut self, response: &egui::Response, rect: Rect, view: &View) {
+    /// stays under it. `in_picture` tells the picture from the hemisphere view.
+    fn drag_dome(&mut self, response: &egui::Response, rect: Rect, view: &View, in_picture: bool) {
         if response.drag_started() {
             let start = self.ctx.input(|i| i.pointer.press_origin());
             self.grabbed = start.map(|p| view.dome_point_at(from_screen(rect, p)));
@@ -710,8 +776,15 @@ impl App {
         if response.dragged()
             && let (Some(point), Some(pointer)) = (self.grabbed, response.interact_pointer_pos())
         {
-            self.settings.rotation =
-                view.aim(self.settings.rotation, point, from_screen(rect, pointer));
+            let (s, pointer) = (&mut self.settings, from_screen(rect, pointer));
+            if !s.slides() {
+                s.rotation = view.aim(s.rotation, point, pointer);
+            } else if in_picture {
+                s.edge = s.edge.follow(view, point, pointer, s.edge_half());
+            } else {
+                let t = (s.camera_view().fov.to_radians() / 2.0).tan();
+                s.edge = s.edge.nudge(point, view.dome_point_at(pointer), s.edge_half(), t);
+            }
         }
         if response.drag_stopped() {
             self.grabbed = None;
@@ -734,6 +807,9 @@ impl App {
                 }
                 ui.weak(match self.settings.mode {
                     _ if self.editing_circle => "Drag inside to move, drag the edge to resize",
+                    Mode::VirtualCamera if self.settings.slides() => {
+                        "Drag to slide along the edge, scroll to zoom"
+                    }
                     Mode::VirtualCamera => "Drag to aim, scroll to zoom",
                     Mode::Panorama => "Drag up or down to aim, scroll to zoom",
                 });
@@ -852,7 +928,7 @@ impl App {
     fn camera_result(&mut self, ui: &mut Ui, area: Rect) {
         let rect = fit_rect(area.shrink(20.0), self.settings.camera_aspect());
         let response = ui.interact(rect, ui.scope_id().with("camera"), Sense::drag());
-        self.drag_dome(&response, rect, &self.settings.camera_view());
+        self.drag_dome(&response, rect, &self.settings.camera_view(), true);
         drag_cursor(&response);
         // Scrolling up zooms in.
         self.settings.focal_length = (self.settings.focal_length * zoom(ui, &response))
@@ -953,6 +1029,7 @@ impl App {
         let settings = Settings {
             mode: Mode::Panorama,
             circle: self.settings.circle,
+            lens: self.settings.lens,
             image_rotation: self.settings.image_rotation,
             panorama_tilt: self.settings.panorama_tilt,
             panorama_fov: fov,
