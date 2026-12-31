@@ -18,7 +18,7 @@ notarised by Apple yet, so macOS blocks it the first time:
 the app. It is not signed, so Windows may show a warning: click *More info*, then
 *Run anyway*.
 
-**Linux** (64-bit Intel or AMD): the `linux-x86_64.tar.gz` file. Unpack it and run
+**Linux** (64-bit Intel or AMD, Ubuntu 22.04 or similar and newer): the `linux-x86_64.tar.gz` file. Unpack it and run
 `./fisheye-processor`, or `./install.sh` to add it to your applications menu.
 
 On Windows and Linux:
@@ -72,6 +72,7 @@ Linux (`.github/workflows/build.yml`).
 | `src/import.rs`, `src/export.rs`, `src/metadata.rs` | Reading and writing photos and their details |
 | `src/batch.rs` | Exporting a whole folder |
 | `src/settings.rs` | What the user can set, the resulting picture, undo |
+| `src/turns.rs` | Avoiding a Windows crash on computers without a graphics card |
 | `src/app.rs` | The interface |
 
 `tests/matches_swift_app.rs` compares the output with reference images made by

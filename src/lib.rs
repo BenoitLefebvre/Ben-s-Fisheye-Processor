@@ -14,3 +14,4 @@ pub mod metadata;
 pub mod panorama;
 pub mod render;
 pub mod settings;
+pub mod turns;

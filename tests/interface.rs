@@ -73,6 +73,17 @@ fn empty_window() {
     assert!(ui.query_by_label("Detection Circle Adjustment").is_none());
 }
 
+#[test]
+fn stays_dark_on_a_light_computer() {
+    let mut ui = Harness::builder().with_theme(egui::Theme::Light).build_ui_state(
+        |ui, app: &mut Option<App>| app.get_or_insert_with(|| App::new(ui.ctx()).unwrap()).show(ui),
+        None,
+    );
+    ui.input_mut().system_theme = Some(egui::Theme::Light);
+    ui.run_steps(3);
+    assert_eq!(ui.ctx.theme(), egui::Theme::Dark);
+}
+
 /// Middle of the picture on the right.
 const PICTURE: egui::Pos2 = egui::pos2(800.0, 545.0);
 

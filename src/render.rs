@@ -1,12 +1,16 @@
 //! GPU renderer: turns the photo plus a `View` into an image.
 
 use crate::geometry::{Circle, View};
+use crate::turns::Turns;
 use eframe::wgpu::{self, util::DeviceExt as _};
 use image::RgbaImage;
+use std::sync::Arc;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 pub struct Renderer {
+    /// Only when drawing without a graphics card.
+    pub(crate) turns: Option<Arc<Turns>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     photo_layout: wgpu::BindGroupLayout,
@@ -42,6 +46,7 @@ impl Renderer {
             })
             .await
             .map_err(|e| format!("No usable graphics card was found: {e}"))?;
+        let in_software = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("fisheye"),
@@ -125,6 +130,7 @@ impl Renderer {
         let downsample_pipeline = pipeline("downsample", &[Some(&photo_layout)]);
 
         Ok(Self {
+            turns: in_software.then(Default::default),
             device,
             queue,
             photo_layout,
@@ -141,6 +147,7 @@ impl Renderer {
     }
 
     pub fn upload(&self, photo: &RgbaImage) -> Photo {
+        let _turn = self.turns.as_ref().map(Turns::photo);
         let size = photo.dimensions();
         let max = self.max_size();
         let shrunk = (size.0.max(size.1) > max).then(|| {
@@ -220,6 +227,7 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<RgbaImage, String> {
+        let _turn = self.turns.as_ref().map(Turns::photo);
         let (width, height) = (width.max(1), height.max(1));
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("output"),
