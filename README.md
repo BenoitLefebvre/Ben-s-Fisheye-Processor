@@ -47,6 +47,12 @@ Linux (`.github/workflows/build.yml`).
   the horizon with the slider and the grid. *Natural* keeps shapes natural and
   bends straight lines; *Straight Lines* draws like an ordinary lens. The
   "AI" correction applies to *Natural* only.
+- **Straight lines at the hemisphere's edge.** With *Straight Lines*, turn on *Keep
+  Lines Upright*: the frame slides along the hemisphere's edge like a shift lens,
+  instead of tilting, and the edge snaps to the border of the picture. It works
+  best if the camera pointed straight up or straight ahead.
+- **Lens type.** Fisheye lenses don't all bend the picture the same way. If lines
+  look bent with *Straight Lines*, try another type. The app remembers it.
 - **Panorama.** Drag up or down to aim, scroll to change the field of view.
 - **Circle.** Found automatically when the photo has a dark surround. *Adjust
   Circle* lets you move and resize it on a large view of the photo.
@@ -72,8 +78,10 @@ Linux (`.github/workflows/build.yml`).
 | `src/import.rs`, `src/export.rs`, `src/metadata.rs` | Reading and writing photos and their details |
 | `src/batch.rs` | Exporting a whole folder |
 | `src/settings.rs` | What the user can set, the resulting picture, undo |
+| `src/preferences.rs` | Remembering the lens type |
 | `src/turns.rs` | Avoiding a Windows crash on computers without a graphics card |
 | `src/app.rs` | The interface |
 
-`tests/matches_swift_app.rs` compares the output with reference images made by
+`tests/straight_edges.rs` compares pictures of a known scene with what an ideal
+camera would see. `tests/matches_swift_app.rs` compares the output with reference images made by
 running the Swift app's own rendering code.

@@ -12,6 +12,7 @@ pub mod geometry;
 pub mod import;
 pub mod metadata;
 pub mod panorama;
+pub mod preferences;
 pub mod render;
 pub mod settings;
 pub mod turns;

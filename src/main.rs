@@ -3,6 +3,7 @@
 
 use eframe::egui;
 use fisheye_processor::app::{App, TITLE};
+use fisheye_processor::preferences;
 
 fn main() -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
@@ -23,6 +24,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             let mut app = App::new(&cc.egui_ctx)?;
+            if let Some(file) = preferences::file() {
+                app.remember_in(file);
+            }
             if let Some(path) = photo {
                 app.import(path);
             }

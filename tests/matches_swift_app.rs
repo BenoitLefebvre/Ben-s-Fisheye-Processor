@@ -3,7 +3,7 @@
 //! scene's directional light off, because it brightened one side of the photo.
 
 use fisheye_processor::correction::{self, Distortion};
-use fisheye_processor::geometry::{Circle, Projection, View};
+use fisheye_processor::geometry::{Circle, Fisheye, Lens, Projection, View};
 use fisheye_processor::render::{Photo, Renderer};
 use fisheye_processor::{import, panorama};
 use image::{RgbaImage, imageops};
@@ -18,6 +18,10 @@ fn setup() -> (Renderer, Photo, Circle) {
     let renderer = Renderer::new().unwrap();
     let photo = renderer.upload(&fixture("source.png"));
     (renderer, photo, Circle::for_image(900, 600))
+}
+
+fn fisheye(circle: Circle, rotation: f32) -> Fisheye {
+    Fisheye { circle, lens: Lens::Equidistant, rotation }
 }
 
 /// Mean difference per channel, in levels out of 255.
@@ -50,7 +54,7 @@ fn virtual_camera() {
         ("vc_c.png", [-0.3, 0.6], 35.0, 30.0, 960, 1280),
     ] {
         let view = View::virtual_camera(Projection::Natural, rotation, 0.0, focal);
-        check(name, &renderer.render(&photo, circle, spin, &view, w, h).unwrap(), 2.0);
+        check(name, &renderer.render(&photo, fisheye(circle, spin), &view, w, h).unwrap(), 2.0);
     }
 }
 
@@ -58,7 +62,7 @@ fn virtual_camera() {
 fn hemisphere_view() {
     let (renderer, photo, circle) = setup();
     let view = View::hemisphere([0.5, 0.3]);
-    check("hemi_b.png", &renderer.render(&photo, circle, 30.0, &view, 368, 300).unwrap(), 2.0);
+    check("hemi_b.png", &renderer.render(&photo, fisheye(circle, 30.0), &view, 368, 300).unwrap(), 2.0);
 }
 
 #[test]
@@ -67,7 +71,7 @@ fn panorama_frames() {
     for (name, index, fov, spin) in [("frame_a_20.png", 20.0, 30.0f32, 0.0), ("frame_b_5.png", 5.0, 60.0, 20.0)] {
         let step = ((fov.to_radians() / 2.0).tan() * 93.0 / 332.0).atan();
         let view = View::panorama_frame(index * step, 0.0, fov);
-        check(name, &renderer.render(&photo, circle, spin, &view, 93, 332).unwrap(), 2.0);
+        check(name, &renderer.render(&photo, fisheye(circle, spin), &view, 93, 332).unwrap(), 2.0);
     }
 }
 
@@ -76,7 +80,7 @@ fn stitched_panorama() {
     let (renderer, photo, circle) = setup();
     for (name, fov, spin) in [("pano_a.png", 30.0, 0.0), ("pano_b.png", 60.0, 20.0)] {
         let height = panorama::full_height(900, fov, renderer.max_size());
-        let ours = panorama::render(&renderer, &photo, circle, spin, 0.0, fov, height).unwrap();
+        let ours = panorama::render(&renderer, &photo, fisheye(circle, spin), 0.0, fov, height).unwrap();
         println!("{name}: {:?} vs {:?}", ours.dimensions(), fixture(name).dimensions());
         assert_eq!(ours.height(), 332);
         check(name, &ours, 5.0);

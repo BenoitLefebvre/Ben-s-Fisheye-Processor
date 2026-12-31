@@ -1,6 +1,6 @@
 //! GPU renderer: turns the photo plus a `View` into an image.
 
-use crate::geometry::{Circle, View};
+use crate::geometry::{Fisheye, View};
 use crate::turns::Turns;
 use eframe::wgpu::{self, util::DeviceExt as _};
 use image::RgbaImage;
@@ -217,12 +217,11 @@ impl Renderer {
         })
     }
 
-    /// Renders one view. `image_rotation` is in degrees.
+    /// Renders one view.
     pub fn render(
         &self,
         photo: &Photo,
-        circle: Circle,
-        image_rotation: f32,
+        fisheye: Fisheye,
         view: &View,
         width: u32,
         height: u32,
@@ -241,14 +240,15 @@ impl Renderer {
         });
 
         let t = (view.fov.to_radians() / 2.0).tan();
-        let (sin, cos) = image_rotation.to_radians().sin_cos();
+        let circle = fisheye.circle;
+        let (sin, cos) = fisheye.rotation.to_radians().sin_cos();
         let (pw, ph) = (photo.size.0 as f32, photo.size.1 as f32);
         let v4 = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
         let params = Params([
             v4(view.right, t * width as f32 / height as f32),
             v4(view.up, t),
             v4(view.back, 0.0),
-            v4(view.position, 0.0),
+            v4(view.position, fisheye.lens as u32 as f32),
             v4(view.dome[0], 0.0),
             v4(view.dome[1], 0.0),
             v4(view.dome[2], 0.0),
