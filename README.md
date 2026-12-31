@@ -14,6 +14,13 @@ notarised by Apple yet, so macOS blocks it the first time:
 1. Unzip it, move the app to Applications and open it. Close the warning.
 2. Open System Settings > Privacy & Security, scroll down and click *Open Anyway*.
 
+Or, after moving it to Applications, remove the block with this command in Terminal:
+
+    xattr -dr com.apple.quarantine "/Applications/Ben's Fisheye Processor.app"
+
+This skips macOS's check for this app only. Use it only on a copy downloaded from
+this page.
+
 **Windows** (64-bit Intel or AMD): the `windows-x86_64.zip` file. Unzip it and open
 the app. It is not signed, so Windows may show a warning: click *More info*, then
 *Run anyway*.
