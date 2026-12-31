@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds "dist/Ben's Fisheye Processor.app".
+# Builds "dist/Ben's Fisheye Processor.app" and a zip of it for downloading.
 set -eu
 cd "$(dirname "$0")"
 
@@ -8,6 +8,8 @@ VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 APP="dist/$NAME.app"
 
 export MACOSX_DEPLOYMENT_TARGET=12.0
+# Keep this Mac's folder names out of the app.
+export RUSTFLAGS="--remap-path-prefix=$HOME=~"
 cargo build --release
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -34,4 +36,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 # Signed for this Mac only. Sharing the app needs a Developer ID signature.
 codesign --force --sign - "$APP"
-echo "Built $APP"
+ZIP="dist/Bens-Fisheye-Processor-$VERSION-$(uname -m).zip"
+rm -f "$ZIP"
+ditto -c -k --norsrc --keepParent "$APP" "$ZIP"
+echo "Built $APP and $ZIP"

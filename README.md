@@ -3,15 +3,25 @@
 A Mac app, written in Rust, that turns fisheye photos into virtual camera
 pictures and panoramas.
 
-## Use
+## Download
+
+Get the zip from the [latest release](https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor/releases/latest).
+It is for Macs with Apple silicon (M1 or later).
+
+The app is not notarised by Apple yet, so macOS blocks it the first time:
+
+1. Unzip it, move the app to Applications and open it. Close the warning.
+2. Open System Settings > Privacy & Security, scroll down and click *Open Anyway*.
+
+## Build
 
     cargo run --release                 # run it
     cargo run --release -- photo.jpg    # run it with a photo open
     ./package.sh                        # build "dist/Ben's Fisheye Processor.app"
     cargo test                          # run the tests
 
-The packaged app is signed for the Mac that built it. Giving it to other people
-needs a Developer ID signature and notarisation.
+`package.sh` also makes a zip of the app. It signs without a Developer ID, which is
+why macOS asks for confirmation on other Macs.
 
 ## Features
 
