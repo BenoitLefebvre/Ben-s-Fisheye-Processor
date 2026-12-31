@@ -1,29 +1,27 @@
-# Temporary: launches the app many times, with and without the crash fix.
+# Temporary: captures why the app closes on Windows.
 name: Diagnose
 on: push
 permissions:
   contents: read
 jobs:
   launch:
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3]
-        version: [before, after]
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: "1"
+      RUST_BACKTRACE: "1"
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ matrix.version == 'before' && '9758e7ace8455b81e68f7a5ecd2c61a3b5b9db2c' || github.sha }}
       - run: cargo build --locked --release
       - name: Launch
         shell: pwsh
         run: |
-          $crashed = 0; $codes = @()
-          1..80 | % {
-            $a = Start-Process target\release\fisheye-processor.exe -ArgumentList tests\fixtures\source.png -PassThru
+          $shown = 0
+          1..25 | % {
+            $a = Start-Process target\release\fisheye-processor.exe -ArgumentList tests\fixtures\source.png -PassThru -RedirectStandardError "err$_.txt"
             $null = $a.Handle
-            if ($a.WaitForExit(5000)) { $crashed++; $codes += "{0:X}" -f $a.ExitCode } else { Stop-Process $a }
+            if ($a.WaitForExit(5000)) {
+              "launch $_ closed: {0:X}" -f $a.ExitCode
+              if ($shown++ -lt 3) { Get-Content "err$_.txt" | % { "ERR $_" } }
+            } else { Stop-Process $a; "launch $_ ok" }
           }
-          "RESULT ${{ matrix.version }}: $crashed of 80 launches crashed $codes"
