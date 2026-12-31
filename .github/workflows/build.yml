@@ -1,0 +1,106 @@
+# Tests the app on every system and packages it for Windows and Linux. The
+# packages are attached to each run. The Mac app comes from package.sh.
+name: Build
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, system: windows }
+          - { os: ubuntu-22.04, system: linux }
+          - { os: macos-latest, system: macos }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - name: Install a software graphics driver and a virtual screen
+        if: matrix.system == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers xvfb imagemagick x11-utils libxkbcommon-x11-0 libxcursor1 libxi6
+      - name: Test
+        run: cargo test --locked --no-fail-fast
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Build
+        if: matrix.system != 'macos'
+        run: cargo build --locked --release
+
+      - name: Package for Linux
+        if: matrix.system == 'linux'
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          NAME="Bens-Fisheye-Processor-$VERSION-linux-x86_64"
+          mkdir -p "dist/$NAME"
+          cp target/release/fisheye-processor packaging/linux/* "dist/$NAME/"
+          cp assets/icon.png "dist/$NAME/fisheye-processor.png"
+          tar -czf "dist/$NAME.tar.gz" -C dist "$NAME"
+      - name: Open the packaged app on Linux
+        if: matrix.system == 'linux'
+        run: |
+          mkdir try shots && tar -xzf dist/*.tar.gz -C try
+          ./try/*/install.sh
+          xvfb-run -a -s "-screen 0 1280x960x24" bash -c '
+            "$HOME/.local/bin/fisheye-processor" tests/fixtures/source.png & PID=$!
+            sleep 15; kill -0 $PID || exit 1
+            xwininfo -root -tree | grep "Fisheye Processor" || exit 1
+            import -window root shots/linux.png; kill $PID'
+
+      - name: Package for Windows
+        if: matrix.system == 'windows'
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/fisheye-processor.exe "dist/Ben's Fisheye Processor.exe"
+          Compress-Archive "dist/Ben's Fisheye Processor.exe" "dist/Bens-Fisheye-Processor-$version-windows-x86_64.zip"
+      - name: Open the packaged app on Windows
+        if: matrix.system == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory shots | Out-Null
+          Expand-Archive dist/*.zip try
+          $photo = (Resolve-Path tests/fixtures/source.png).Path
+          $app = Start-Process "try/Ben's Fisheye Processor.exe" -ArgumentList "`"$photo`"" -PassThru
+          Start-Sleep 15
+          $app.Refresh()
+          if ($app.HasExited) { throw "The app closed with code $($app.ExitCode)" }
+          "Window: $($app.MainWindowTitle)"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $shot = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+          [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+          $shot.Save("$PWD/shots/windows.png")
+          Stop-Process $app
+          if ($app.MainWindowTitle -notmatch "Fisheye") { throw "No window appeared" }
+
+      - uses: actions/upload-artifact@v7
+        if: matrix.system != 'macos'
+        with:
+          name: ${{ matrix.system }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-${{ matrix.system }}
+          path: |
+            shots
+            target/interface/*.png
+          if-no-files-found: ignore

@@ -1,27 +1,45 @@
 # Ben's Fisheye Processor
 
-A Mac app, written in Rust, that turns fisheye photos into virtual camera
+An app for Mac, Windows and Linux, written in Rust, that turns fisheye photos into virtual camera
 pictures and panoramas.
 
 ## Download
 
-Get the zip from the [latest release](https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor/releases/latest).
-It is for Macs with Apple silicon (M1 or later).
+Get the file for your computer from the
+[latest release](https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor/releases/latest).
 
-The app is not notarised by Apple yet, so macOS blocks it the first time:
+**Mac** with Apple silicon (M1 or later): the `arm64.zip` file. The app is not
+notarised by Apple yet, so macOS blocks it the first time:
 
 1. Unzip it, move the app to Applications and open it. Close the warning.
 2. Open System Settings > Privacy & Security, scroll down and click *Open Anyway*.
+
+**Windows** (64-bit Intel or AMD): the `windows-x86_64.zip` file. Unzip it and open
+the app. It is not signed, so Windows may show a warning: click *More info*, then
+*Run anyway*.
+
+**Linux** (64-bit Intel or AMD): the `linux-x86_64.tar.gz` file. Unpack it and run
+`./fisheye-processor`, or `./install.sh` to add it to your applications menu.
+
+On Windows and Linux:
+
+- HEIC photos can't be read. Convert them to JPEG first.
+- The "AI" correction estimates the distortion from the angle of view alone,
+  because finding rectangles in the picture needs a Mac. You can still adjust its
+  strength.
 
 ## Build
 
     cargo run --release                 # run it
     cargo run --release -- photo.jpg    # run it with a photo open
-    ./package.sh                        # build "dist/Ben's Fisheye Processor.app"
+    ./package.sh                        # on a Mac, build "dist/Ben's Fisheye Processor.app"
     cargo test                          # run the tests
 
 `package.sh` also makes a zip of the app. It signs without a Developer ID, which is
 why macOS asks for confirmation on other Macs.
+
+GitHub tests every push on all three systems and packages the app for Windows and
+Linux (`.github/workflows/build.yml`).
 
 ## Features
 
@@ -32,7 +50,7 @@ why macOS asks for confirmation on other Macs.
 - **Panorama.** Drag up or down to aim, scroll to change the field of view.
 - **Circle.** Found automatically when the photo has a dark surround. *Adjust
   Circle* lets you move and resize it on a large view of the photo.
-- **Undo and redo** with Cmd+Z and Shift+Cmd+Z. A whole drag is one step.
+- **Undo and redo** with Cmd+Z and Shift+Cmd+Z (Ctrl on Windows and Linux). A whole drag is one step.
 - **Export Folder** applies the current settings to every photo in a folder.
   Photos of the same size as the open one use its circle; others get their own.
   Existing files are never replaced.
@@ -49,7 +67,7 @@ why macOS asks for confirmation on other Macs.
 | `src/geometry.rs` | Projection maths, lens table, sizes |
 | `src/render.rs`, `src/shader.wgsl` | GPU rendering of one view |
 | `src/panorama.rs` | Sweeping, blending and cropping panoramas |
-| `src/correction.rs` | "AI Rectilinear Processing", using Apple's Vision |
+| `src/correction.rs` | "AI Rectilinear Processing", using Apple's Vision on a Mac |
 | `src/detect.rs` | Finding the fisheye circle |
 | `src/import.rs`, `src/export.rs`, `src/metadata.rs` | Reading and writing photos and their details |
 | `src/batch.rs` | Exporting a whole folder |
