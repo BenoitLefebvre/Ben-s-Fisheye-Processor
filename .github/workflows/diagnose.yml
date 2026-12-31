@@ -1,0 +1,65 @@
+# Temporary: finds out why a test crashes on Windows.
+name: Diagnose
+on: push
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --locked --release
+      - name: Package for Windows
+        if: always()
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/fisheye-processor.exe "dist/Ben's Fisheye Processor.exe"
+          Compress-Archive "dist/Ben's Fisheye Processor.exe" "dist/Bens-Fisheye-Processor-$version-windows-x86_64.zip"
+      - name: Open the packaged app on Windows
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory shots | Out-Null
+          Expand-Archive dist/*.zip try
+          $photo = (Resolve-Path tests/fixtures/source.png).Path
+          $app = Start-Process "try/Ben's Fisheye Processor.exe" -ArgumentList "`"$photo`"" -PassThru
+          Start-Sleep 15
+          $app.Refresh()
+          if ($app.HasExited) { throw "The app closed with code $($app.ExitCode)" }
+          "Window: $($app.MainWindowTitle)"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $shot = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+          [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+          $shot.Save("$PWD/shots/windows.png")
+          Stop-Process $app
+          if ($app.MainWindowTitle -notmatch "Fisheye") { throw "No window appeared" }
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: app-windows, path: "shots\ndist/*.zip" }
+  crash:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --locked --test photos --no-run
+      - name: Run
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          Get-CimInstance Win32_VideoController | Format-List Name, DriverVersion
+          Get-CimInstance Win32_OperatingSystem | Format-List FreePhysicalMemory, FreeVirtualMemory
+          $exe = (Get-ChildItem target/debug -Recurse -Filter photos-*.exe | Select-Object -First 1).FullName
+          foreach ($t in (& $exe --list | Select-String ': test$' | ForEach-Object { "$_" -replace ': test$','' })) {
+            "=== alone: $t"; & $exe --exact $t --nocapture; "exit $LASTEXITCODE" }
+          foreach ($n in 1..3) { "=== together $n"; & $exe; "exit $LASTEXITCODE" }
+          "=== one at a time"; & $exe --test-threads=1; "exit $LASTEXITCODE"
+          foreach ($b in 'dx12','vulkan','gl') { "=== backend $b"; $env:WGPU_BACKEND=$b; & $exe folder_export --nocapture; "exit $LASTEXITCODE" }
+          Remove-Item Env:WGPU_BACKEND
+          $cdb = "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
+          if (Test-Path $cdb) { "=== debugger"; & $cdb -g -G -c ".lastevent; r; kn 60; ~*kn 25; lm; q" $exe } else { "no cdb" }
+          exit 0
