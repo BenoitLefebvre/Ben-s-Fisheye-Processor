@@ -18,7 +18,7 @@ notarised by Apple yet, so macOS blocks it the first time:
 the app. It is not signed, so Windows may show a warning: click *More info*, then
 *Run anyway*.
 
-**Linux** (64-bit Intel or AMD): the `linux-x86_64.tar.gz` file. Unpack it and run
+**Linux** (64-bit Intel or AMD, Ubuntu 22.04 or similar and newer): the `linux-x86_64.tar.gz` file. Unpack it and run
 `./fisheye-processor`, or `./install.sh` to add it to your applications menu.
 
 On Windows and Linux:
