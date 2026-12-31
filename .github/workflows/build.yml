@@ -81,14 +81,15 @@ jobs:
           Start-Sleep 15
           $app.Refresh()
           if ($app.HasExited) { throw "The app closed with code $($app.ExitCode)" }
-          "Window: $($app.MainWindowTitle)"
+          $title = $app.MainWindowTitle  # Not readable once the app is closed.
+          "Window: $title"
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $shot = New-Object System.Drawing.Bitmap $area.Width, $area.Height
           [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
           $shot.Save("$PWD/shots/windows.png")
           Stop-Process $app
-          if ($app.MainWindowTitle -notmatch "Fisheye") { throw "No window appeared" }
+          if ($title -notmatch "Fisheye") { throw "No window appeared" }
 
       - uses: actions/upload-artifact@v7
         if: matrix.system != 'macos'
