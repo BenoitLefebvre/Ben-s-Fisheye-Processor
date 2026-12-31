@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Ben's Fisheye Processor
+Comment=Virtual camera pictures and panoramas from fisheye photos
+Exec=fisheye-processor %f
+Icon=fisheye-processor
+Categories=Graphics;Photography;
+MimeType=image/jpeg;image/png;image/tiff;image/jp2;
+StartupWMClass=fisheye-processor

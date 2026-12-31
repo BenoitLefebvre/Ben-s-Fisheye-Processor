@@ -11,6 +11,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)
             .with_icon(icon)
+            .with_app_id("fisheye-processor")
             .with_inner_size([1200.0, 860.0])
             .with_min_inner_size([800.0, 650.0]),
         ..Default::default()

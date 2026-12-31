@@ -1,5 +1,6 @@
 //! "AI Rectilinear Processing": estimates lens distortion from the rectangles
 //! Apple's Vision framework finds in the picture, then bends the picture back.
+//! Elsewhere the estimate uses the angle of view alone.
 
 use image::RgbaImage;
 use rayon::prelude::*;
@@ -87,7 +88,6 @@ fn find_rectangles(image: &RgbaImage) -> Vec<[Corner; 4]> {
     })
 }
 
-/// Without Vision the estimate relies on the angle of view alone.
 #[cfg(not(target_os = "macos"))]
 fn find_rectangles(_image: &RgbaImage) -> Vec<[Corner; 4]> {
     Vec::new()

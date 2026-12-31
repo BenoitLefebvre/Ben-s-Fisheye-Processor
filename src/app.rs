@@ -439,7 +439,7 @@ impl App {
                 }
                 if ui.add_enabled(!self.loading, button("Import Image")).clicked() {
                     let picked = rfd::FileDialog::new()
-                        .add_filter("Images", &import::EXTENSIONS)
+                        .add_filter("Images", import::EXTENSIONS)
                         .pick_file();
                     if let Some(path) = picked {
                         self.import(path);
@@ -639,7 +639,7 @@ impl App {
             let text = ui.visuals().weak_text_color();
             let center = outer.center();
             painter.text(center - vec2(0.0, 10.0), Align2::CENTER_CENTER, "Drag & Drop Fisheye Image", FontId::proportional(17.0), text);
-            painter.text(center + vec2(0.0, 14.0), Align2::CENTER_CENTER, "JPEG, PNG, HEIC, TIFF, GIF, BMP, JPEG 2000", FontId::proportional(12.0), text);
+            painter.text(center + vec2(0.0, 14.0), Align2::CENTER_CENTER, import::FORMATS, FontId::proportional(12.0), text);
             return;
         };
         let rect = fit_rect(outer.shrink(4.0), loaded.thumbnail.aspect_ratio());

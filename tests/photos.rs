@@ -44,6 +44,26 @@ fn every_format_loads() {
     }
 }
 
+/// These files were made from `two_colours` on a Mac.
+#[test]
+fn ready_made_photos_load() {
+    for extension in ["jpg", "tiff", "gif", "bmp", "jp2"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/formats/photo");
+        let photo = import::load(&path.with_extension(extension)).unwrap();
+        assert_eq!(photo.dimensions(), (320, 160), "{extension}");
+        assert!(is_red(photo.get_pixel(40, 80)) && !is_red(photo.get_pixel(280, 80)), "{extension}");
+        assert!(import::EXTENSIONS.contains(&extension));
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn heic_is_explained() {
+    let path = folder("heic").join("photo.HEIC");
+    std::fs::write(&path, "x").unwrap();
+    assert!(import::load(&path).unwrap_err().contains("Convert it to JPEG"));
+}
+
 #[test]
 fn rotation_tag_is_applied() {
     let mut jpeg = export::encode(&two_colours(), export::Format::Jpeg(95), None).unwrap();
