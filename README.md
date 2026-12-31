@@ -72,6 +72,7 @@ Linux (`.github/workflows/build.yml`).
 | `src/import.rs`, `src/export.rs`, `src/metadata.rs` | Reading and writing photos and their details |
 | `src/batch.rs` | Exporting a whole folder |
 | `src/settings.rs` | What the user can set, the resulting picture, undo |
+| `src/turns.rs` | Avoiding a Windows crash on computers without a graphics card |
 | `src/app.rs` | The interface |
 
 `tests/matches_swift_app.rs` compares the output with reference images made by

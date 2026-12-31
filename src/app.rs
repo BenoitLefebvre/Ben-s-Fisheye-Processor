@@ -140,10 +140,8 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &egui::Context) -> Result<Self, String> {
-        Self::with_renderer(ctx, Renderer::new()?)
-    }
-
-    pub fn with_renderer(ctx: &egui::Context, renderer: Renderer) -> Result<Self, String> {
+        // The design is dark, whatever theme the computer uses.
+        ctx.set_theme(egui::Theme::Dark);
         ctx.all_styles_mut(|style| {
             use egui::TextStyle::{Body, Button, Heading, Small};
             for (text, size) in [(Small, 12.0), (Body, 14.0), (Button, 14.0), (Heading, 17.0)] {
@@ -155,7 +153,7 @@ impl App {
         Ok(Self {
             ctx: ctx.clone(),
             icon: load_icon(ctx)?,
-            renderer: Arc::new(renderer),
+            renderer: Arc::new(Renderer::new()?),
             settings: Settings::default(),
             history: History::default(),
             loaded: None,
@@ -1100,6 +1098,9 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
+        if let Some(turns) = &self.renderer.turns {
+            turns.window(ui);
+        }
     }
 }
 

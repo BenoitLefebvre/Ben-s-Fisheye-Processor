@@ -1,12 +1,16 @@
 //! GPU renderer: turns the photo plus a `View` into an image.
 
 use crate::geometry::{Circle, View};
+use crate::turns::Turns;
 use eframe::wgpu::{self, util::DeviceExt as _};
 use image::RgbaImage;
+use std::sync::Arc;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 pub struct Renderer {
+    /// Only when drawing without a graphics card.
+    pub(crate) turns: Option<Arc<Turns>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     photo_layout: wgpu::BindGroupLayout,
@@ -32,22 +36,6 @@ impl Renderer {
         pollster::block_on(Self::create())
     }
 
-    /// The renderer to use next to a window drawn with this device.
-    ///
-    /// Without a graphics card, Windows draws with WARP, which crashes when two
-    /// devices compile shaders at the same moment. One shared device takes turns.
-    pub fn beside(
-        adapter: &wgpu::Adapter,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-    ) -> Result<Self, String> {
-        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
-            Self::with_device(device.clone(), queue.clone())
-        } else {
-            Self::new()
-        }
-    }
-
     async fn create() -> Result<Self, String> {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
@@ -58,6 +46,7 @@ impl Renderer {
             })
             .await
             .map_err(|e| format!("No usable graphics card was found: {e}"))?;
+        let in_software = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("fisheye"),
@@ -66,10 +55,6 @@ impl Renderer {
             })
             .await
             .map_err(|e| format!("The graphics card could not be opened: {e}"))?;
-        Self::with_device(device, queue)
-    }
-
-    fn with_device(device: wgpu::Device, queue: wgpu::Queue) -> Result<Self, String> {
 
         let photo_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("photo"),
@@ -145,6 +130,7 @@ impl Renderer {
         let downsample_pipeline = pipeline("downsample", &[Some(&photo_layout)]);
 
         Ok(Self {
+            turns: in_software.then(Default::default),
             device,
             queue,
             photo_layout,
@@ -161,6 +147,7 @@ impl Renderer {
     }
 
     pub fn upload(&self, photo: &RgbaImage) -> Photo {
+        let _turn = self.turns.as_ref().map(Turns::photo);
         let size = photo.dimensions();
         let max = self.max_size();
         let shrunk = (size.0.max(size.1) > max).then(|| {
@@ -240,6 +227,7 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<RgbaImage, String> {
+        let _turn = self.turns.as_ref().map(Turns::photo);
         let (width, height) = (width.max(1), height.max(1));
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("output"),
