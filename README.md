@@ -1,13 +1,18 @@
 # Ben's Fisheye Processor
 
-An app for Mac, Windows and Linux, written in Rust, that turns fisheye photos into virtual camera
-pictures and panoramas.
+Turn circular fisheye photos into normal perspective pictures and panoramas. A free
+app for Mac, Windows and Linux, written in Rust.
 
 [![Download the app for Mac, Windows and Linux](assets/download.svg)](https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor/releases/latest)
 
 ![The app on a Mac: a round fisheye photo of a rocket at the left, and the virtual camera picture made from it at the right](assets/screenshot.webp)
 
 *Photo: [NASA/Joel Kowsky](https://commons.wikimedia.org/wiki/File:Artemis_II_Rollout_(NHQ202601170035).jpg), public domain.*
+
+Open a round 180° fisheye photo, aim a virtual camera anywhere in it, and export a
+straightened ("defished") picture. It is made for circular fisheye lenses, such as the
+Sigma 8mm f/3.5 on a full-frame camera, and works with any photo that shows the whole
+round image.
 
 ## Download
 
@@ -65,7 +70,8 @@ Linux (`.github/workflows/build.yml`).
   instead of tilting, and the edge snaps to the border of the picture. It works
   best if the camera pointed straight up or straight ahead.
 - **Lens type.** Fisheye lenses don't all bend the picture the same way. If lines
-  look bent with *Straight Lines*, try another type. The app remembers it.
+  look bent with *Straight Lines*, try another type: equidistant, equisolid,
+  stereographic or orthographic. The app remembers it.
 - **Panorama.** Drag up or down to aim, scroll to change the field of view.
 - **Circle.** Found automatically when the photo has a dark surround. *Adjust
   Circle* lets you move and resize it on a large view of the photo.
