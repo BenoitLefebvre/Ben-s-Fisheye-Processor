@@ -49,6 +49,17 @@ impl Metadata {
         self.0.iter().any(|f| f.tag == Tag::GPSLatitude)
     }
 
+    /// The name of the lens that took the photo.
+    pub fn lens(&self) -> Option<String> {
+        let field = self.0.iter().find(|f| f.tag == Tag::LensModel)?;
+        let exif::Value::Ascii(parts) = &field.value else { return None };
+        let name = String::from_utf8_lossy(parts.first()?);
+        // One line, as names are remembered one per line.
+        let name = name.split(|c: char| c.is_control() || c.is_whitespace()).filter(|w| !w.is_empty());
+        let name = name.collect::<Vec<_>>().join(" ");
+        (!name.is_empty()).then_some(name)
+    }
+
     /// The details to store in an exported picture.
     pub fn to_exif(&self, with_location: bool) -> Option<Vec<u8>> {
         let mut writer = Writer::new();

@@ -10,11 +10,14 @@ pub type Vec3 = [f32; 3];
 
 /// Distance of the outside camera from the dome's centre.
 pub const CAMERA_DISTANCE: f32 = 0.99;
-/// Vertical field of view of the 3D hemisphere view, in degrees.
-pub const HEMISPHERE_VIEW_FOV: f32 = 60.0;
 
-pub const FOCAL_MIN: f32 = 24.0;
+/// Focal lengths are those of a full-frame camera, whose picture is 36 mm long.
+const FRAME_LENGTH: f32 = 36.0;
+pub const FOCAL_MIN: f32 = 12.0;
 pub const FOCAL_MAX: f32 = 200.0;
+/// What fisheye lenses cover from edge to edge, in degrees.
+pub const COVERS_MIN: f32 = 140.0;
+pub const COVERS_MAX: f32 = 280.0;
 pub const PANORAMA_FOV_MIN: f32 = 10.0;
 pub const PANORAMA_FOV_MAX: f32 = 80.0;
 /// Furthest a panorama can look up or down, in degrees.
@@ -101,8 +104,7 @@ pub enum Projection {
     Straight,
 }
 
-/// How a fisheye lens spreads angles over its circle. The circle's edge is
-/// taken to be 90 degrees from its centre.
+/// How a fisheye lens spreads angles over its circle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Lens {
     #[default]
@@ -123,25 +125,80 @@ impl Lens {
             Self::Orthographic => "Orthographic",
         }
     }
-    /// Distance from the circle's centre (its edge being 1) of light arriving
-    /// at this angle, in radians. The shader does the same.
-    pub fn radius(self, angle: f32) -> f32 {
+    /// How far from the centre light arriving at this angle lands, in units of
+    /// its own. The shader does the same.
+    pub fn spread(self, angle: f32) -> f32 {
         match self {
-            Self::Equidistant => angle / FRAC_PI_2,
-            Self::Equisolid => (angle / 2.0).sin() * std::f32::consts::SQRT_2,
+            Self::Equidistant => angle,
+            Self::Equisolid => (angle / 2.0).sin(),
             Self::Stereographic => (angle / 2.0).tan(),
             Self::Orthographic => angle.sin(),
         }
     }
+    /// Half of what a lens covers from edge to edge, given in degrees.
+    pub fn half_angle(self, covers: f32) -> f32 {
+        covers.clamp(COVERS_MIN, self.covers_max()).to_radians() / 2.0
+    }
+    /// The widest view a lens of this kind can have, in degrees.
+    pub fn covers_max(self) -> f32 {
+        if self == Self::Orthographic { 180.0 } else { COVERS_MAX }
+    }
+    /// Distance from the circle's centre (its edge being 1) of light arriving
+    /// at this angle, for a lens whose edge is at `half`. In radians.
+    pub fn radius(self, angle: f32, half: f32) -> f32 {
+        self.spread(angle) / self.spread(half)
+    }
+    /// The angle of light arriving at this distance: the opposite of `radius`.
+    fn angle(self, radius: f32, half: f32) -> f32 {
+        let spread = radius * self.spread(half);
+        match self {
+            Self::Equidistant => spread,
+            Self::Equisolid => 2.0 * spread.min(1.0).asin(),
+            Self::Stereographic => 2.0 * spread.atan(),
+            Self::Orthographic => spread.min(1.0).asin(),
+        }
+    }
+    /// Where a direction is in the round photo: from its centre, x to the right
+    /// and y down, the circle's edge being 1. Directions beyond the edge are
+    /// put on it.
+    pub fn place(self, [x, y, z]: Vec3, half: f32) -> [f32; 2] {
+        let n = x.hypot(z);
+        let radius = self.radius(n.atan2(y).min(half), half);
+        [z, x].map(|v| v / n.max(1e-9) * radius)
+    }
+    /// The direction at a place in the round photo.
+    pub fn direction(self, [right, down]: [f32; 2], half: f32) -> Vec3 {
+        let radius = right.hypot(down);
+        let (s, c) = self.angle(radius.min(1.0), half).sin_cos();
+        [down / radius.max(1e-9) * s, c, right / radius.max(1e-9) * s]
+    }
+    /// The projection of a lens known by the name cameras store in photos.
+    /// Only lenses whose makers or reviewers agree are listed.
+    pub fn known(name: &str) -> Option<Self> {
+        let name = name.to_lowercase().replace(' ', "").replace(".0", "");
+        let has = |part: &str| name.contains(part);
+        // Canon EF 8-15mm f/4L, Nikon 8-15mm f/3.5-4.5E.
+        let zoom = has("8-15mm") && (has("fisheye") || has("f/3.5-4.5"));
+        // Sigma 4.5mm f/2.8 and 8mm f/4. Sources disagree about its 8mm f/3.5.
+        let sigma = has("4.5mmf2.8") || has("4.5mmf/2.8") || has("sigma8mmf4") || has("sigma8mmf/4");
+        (zoom || sigma).then_some(Self::Equisolid)
+    }
 }
 
-/// How to read the photo: where its circle is, its lens, and how far it is
-/// turned, in degrees.
+/// How to read the photo: where its circle is, its lens, what the circle
+/// covers from edge to edge and how far it is turned, in degrees.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fisheye {
     pub circle: Circle,
     pub lens: Lens,
+    pub covers: f32,
     pub rotation: f32,
+}
+
+impl Fisheye {
+    pub fn half_angle(&self) -> f32 {
+        self.lens.half_angle(self.covers)
+    }
 }
 
 /// The side of the picture where the hemisphere's edge is.
@@ -201,14 +258,13 @@ impl EdgeAim {
     /// The rotation that points an ordinary camera at the middle of the frame.
     pub fn to_rotation(self, half: f32) -> [f32; 2] {
         let (out, _) = self.directions();
-        let height = self.slide(half);
-        let [x, y, z] = normalize([out[0], height, out[2]]);
-        [(-z).atan2(y), x.asin()].map(|a| a.clamp(-AIM_LIMIT, AIM_LIMIT))
+        rotation_towards([out[0], self.slide(half), out[2]])
     }
 
-    /// Half the size of the frame across the edge, as a tangent.
-    pub fn half(self, focal_length: f32, aspect: f32) -> f32 {
-        let vertical = (angle_of_view(focal_length).to_radians() / 2.0).tan();
+    /// Half the size of the frame across the edge, as a tangent. `fov` is its
+    /// vertical field of view in degrees.
+    pub fn half(self, fov: f32, aspect: f32) -> f32 {
+        let vertical = (fov.to_radians() / 2.0).tan();
         match self.side {
             Side::Bottom | Side::Top => vertical,
             Side::Left | Side::Right => vertical * aspect,
@@ -249,18 +305,27 @@ impl EdgeAim {
         Self { azimuth: point[2].atan2(point[0]) - along.atan(), ..self.at(height, half, t) }
     }
 
-    /// The same for the hemisphere view, moving by the difference between the
-    /// grabbed point and the one now under the pointer.
-    pub fn nudge(self, grabbed: Vec3, now: Vec3, half: f32, t: f32) -> Self {
-        let elevation = |p: Vec3| p[1].atan2(p[0].hypot(p[2]));
-        let turn = grabbed[2].atan2(grabbed[0]) - now[2].atan2(now[0]);
-        let turn = turn.sin().atan2(turn.cos());
+    /// Puts the middle of the frame in this direction, as far as possible. `t`
+    /// is half the picture's height, as a tangent.
+    pub fn towards(self, [x, y, z]: Vec3, half: f32, t: f32) -> Self {
+        let out = x.hypot(z);
         // Directions around the pole mean little close to it.
-        let near_pole = elevation(grabbed).max(elevation(now)) > 1.3;
-        let angle = self.slide(half).atan() + elevation(grabbed) - elevation(now);
-        let height = angle.clamp(0.0, 1.5).tan();
-        let azimuth = self.azimuth + if near_pole { 0.0 } else { turn };
-        Self { azimuth, ..self.at(height, half, t) }
+        let azimuth = if out < 0.05 { self.azimuth } else { z.atan2(x) };
+        Self { azimuth, ..self.at(y / out.max(1e-3), half, t) }
+    }
+
+    /// Moves by a small step across the screen of `view`, without snapping.
+    pub fn step(self, view: &View, [x, y]: [f32; 2], half: f32) -> Self {
+        let t = (view.fov.to_radians() / 2.0).tan();
+        let (_, along) = self.directions();
+        let across: Vec3 = std::array::from_fn(|i| (view.right[i] * x + view.up[i] * y) * t);
+        let height = Self { height: Some(self.slide(half) + across[1]), ..self }.slide(half);
+        let unmoved = across[1].abs() < 1e-6;
+        Self {
+            azimuth: self.azimuth + dot(across, along),
+            height: if unmoved { self.height } else { Some(height) },
+            ..self
+        }
     }
 
     fn at(self, height: f32, half: f32, t: f32) -> Self {
@@ -270,28 +335,30 @@ impl EdgeAim {
     }
 }
 
-/// Furthest the camera can turn from the centre of the photo.
-pub const AIM_LIMIT: f32 = FRAC_PI_2;
+/// The rotation that points a camera in this direction.
+pub fn rotation_towards(direction: Vec3) -> [f32; 2] {
+    use std::f32::consts::PI;
+    let [x, y, z] = normalize(direction);
+    let (a, b) = ((-z).atan2(y), x.clamp(-1.0, 1.0).asin());
+    // The same direction, reached the other way around.
+    let other = (a - PI.copysign(a), PI.copysign(b) - b);
+    let size = |(a, b): (f32, f32)| a.abs().max(b.abs());
+    let (a, b) = if size(other) < size((a, b)) { other } else { (a, b) };
+    [a, b]
+}
 
-/// Angle of view in degrees for a focal length in mm, interpolated from a table.
-pub fn angle_of_view(focal_length: f32) -> f32 {
-    const TABLE: [(f32, f32); 7] = [
-        (24.0, 73.7),
-        (35.0, 54.4),
-        (50.0, 39.6),
-        (85.0, 23.9),
-        (100.0, 20.4),
-        (150.0, 13.7),
-        (200.0, 10.3),
-    ];
-    let focal = focal_length.clamp(FOCAL_MIN, FOCAL_MAX);
-    for pair in TABLE.windows(2) {
-        let ((f0, a0), (f1, a1)) = (pair[0], pair[1]);
-        if focal <= f1 {
-            return a0 + (focal - f0) / (f1 - f0) * (a1 - a0);
-        }
-    }
-    TABLE[TABLE.len() - 1].1
+/// Vertical field of view in degrees of a picture of this shape taken with a
+/// full-frame camera. The picture's long side is the camera's.
+pub fn vertical_fov(focal_length: f32, aspect: f32) -> f32 {
+    (FRAME_LENGTH / 2.0 / focal_length / aspect.max(1.0)).atan().to_degrees() * 2.0
+}
+
+/// The angles covered by a picture across and down its middle, in degrees.
+pub fn coverage(projection: Projection, fov: f32, aspect: f32) -> [f32; 2] {
+    // See `View::virtual_camera` for why angles are halved.
+    let part = if projection == Projection::Natural { 4.0 } else { 2.0 };
+    let across = ((fov.to_radians() / part).tan() * aspect).atan() * part;
+    [across.to_degrees(), fov]
 }
 
 /// Largest `(width, height)` with the given aspect ratio that fits in a box.
@@ -345,60 +412,38 @@ impl View {
         }
     }
 
-    pub fn hemisphere(rotation: [f32; 2]) -> Self {
-        Self::from_below(rotation, HEMISPHERE_VIEW_FOV)
-    }
-
     /// A camera facing the hemisphere's edge with its frame moved towards the
     /// pole. Straight lines stay straight, and those towards the pole parallel.
-    pub fn sliding(aim: EdgeAim, roll: f32, focal_length: f32, aspect: f32) -> Self {
+    pub fn sliding(aim: EdgeAim, roll: f32, fov: f32, aspect: f32) -> Self {
         let (out, along) = aim.directions();
         let (right, up) = aim.orient(along, [0.0, 1.0, 0.0]);
-        let height = aim.slide(aim.half(focal_length, aspect));
+        let height = aim.slide(aim.half(fov, aspect));
         Self {
             right,
             up,
             // Not at right angles to the frame: that is what a shift lens does.
             back: [-out[0], -height, -out[2]],
             position: [0.0; 3],
-            fov: angle_of_view(focal_length),
+            fov,
             dome: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
         }
         .rolled(roll)
     }
 
-    /// The hemisphere seen with the middle of a sliding frame at the centre.
-    pub fn hemisphere_sliding(aim: EdgeAim, half: f32) -> Self {
-        let (out, along) = aim.directions();
-        let height = aim.slide(half);
-        let ahead = normalize([out[0], height, out[2]]);
-        let pole = normalize([-height * out[0], 1.0, -height * out[2]]);
-        let (right, up) = aim.orient(along, pole);
-        let back = ahead.map(|v| -v);
-        Self {
-            right,
-            up,
-            back,
-            position: back.map(|v| v * CAMERA_DISTANCE),
-            fov: HEMISPHERE_VIEW_FOV,
-            dome: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-        }
-    }
-
-    /// `roll` tilts the horizon, in degrees; positive turns the picture clockwise.
+    /// `roll` tilts the horizon; positive turns the picture clockwise. `fov` is
+    /// the vertical field of view. Both are in degrees.
     pub fn virtual_camera(
         projection: Projection,
         rotation: [f32; 2],
         roll: f32,
-        focal_length: f32,
+        fov: f32,
     ) -> Self {
-        let angle = angle_of_view(focal_length);
         let view = match projection {
             // From the opposite side of the sphere angles are halved, so half
             // the angle of view covers the full angle on the dome.
-            Projection::Natural => Self::from_below(rotation, angle / 2.0),
+            Projection::Natural => Self::from_below(rotation, fov / 2.0),
             Projection::Straight => {
-                Self { position: [0.0; 3], ..Self::from_below(rotation, angle) }
+                Self { position: [0.0; 3], ..Self::from_below(rotation, fov) }
             }
         };
         view.rolled(roll)
@@ -412,6 +457,18 @@ impl View {
             up: std::array::from_fn(|i| c * up[i] - s * right[i]),
             ..self
         }
+    }
+
+    /// The roll, in degrees, that puts a direction straight above the middle of
+    /// the picture. It fades out where the camera looks almost along it, and
+    /// any roll is as good as another.
+    pub fn roll_for(&self, up: Vec3) -> f32 {
+        let world: Vec3 = std::array::from_fn(|i| {
+            self.dome[0][i] * up[0] + self.dome[1][i] * up[1] + self.dome[2][i] * up[2]
+        });
+        let (x, y) = (dot(world, self.right), dot(world, self.up));
+        let t = ((x.hypot(y) - 0.1) / 0.3).clamp(0.0, 1.0);
+        (-x).atan2(y).to_degrees() * t * t * (3.0 - 2.0 * t)
     }
 
     /// Camera at the dome's centre. `sweep` runs from 0 (left edge) to pi, and
@@ -450,8 +507,9 @@ impl View {
     }
 
     /// The rotation that brings a point of the dome to a screen point, starting
-    /// from the current `rotation`.
-    pub fn aim(&self, rotation: [f32; 2], point: Vec3, screen: [f32; 2]) -> [f32; 2] {
+    /// from the current `rotation` and turning up to `limit` from the photo's
+    /// centre.
+    pub fn aim(&self, rotation: [f32; 2], point: Vec3, screen: [f32; 2], limit: f32) -> [f32; 2] {
         let target = self.hit(screen);
         // Turning around X must give the target's Z, then turning around Z,
         // which leaves it alone, does the rest.
@@ -474,7 +532,7 @@ impl View {
         };
         let y = length * (x + phase).cos();
         let z = nearest(target[1].atan2(target[0]) - y.atan2(point[0]), rotation[1]);
-        [x, z].map(|a| a.clamp(-AIM_LIMIT, AIM_LIMIT))
+        [x, z].map(|a| a.clamp(-limit, limit))
     }
 
     /// Projects a point fixed to the dome to normalised screen coordinates
@@ -497,21 +555,15 @@ impl View {
     }
 }
 
-/// Point on the dome at `theta` from the pole and `phi` around it.
-pub fn dome_point(theta: f32, phi: f32) -> Vec3 {
-    let theta = theta.min(FRAC_PI_2);
-    [theta.sin() * phi.cos(), theta.cos(), theta.sin() * phi.sin()]
-}
-
-fn dot(a: Vec3, b: Vec3) -> f32 {
+pub fn dot(a: Vec3, b: Vec3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn cross(a: Vec3, b: Vec3) -> Vec3 {
+pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
-fn normalize(v: Vec3) -> Vec3 {
+pub fn normalize(v: Vec3) -> Vec3 {
     let length = dot(v, v).sqrt();
     v.map(|x| x / length)
 }
@@ -521,11 +573,93 @@ mod tests {
     use super::*;
 
     #[test]
-    fn angle_of_view_follows_the_table() {
-        assert_eq!(angle_of_view(24.0), 73.7);
-        assert_eq!(angle_of_view(200.0), 10.3);
-        assert!((angle_of_view(42.5) - 47.0).abs() < 0.01);
-        assert_eq!(angle_of_view(5.0), 73.7);
+    fn focal_lengths_are_those_of_a_full_frame_camera() {
+        // A 24 mm lens covers 73.7 x 53.1 degrees, and the same when turned.
+        for (aspect, expected) in [(1.5, [73.7, 53.1]), (1.0 / 1.5, [53.1, 73.7])] {
+            let [across, down] = coverage(Projection::Straight, vertical_fov(24.0, aspect), aspect);
+            assert!((across - expected[0]).abs() < 0.1 && (down - expected[1]).abs() < 0.1, "{across} {down}");
+        }
+        // The first picture is as wide as it was when 18 mm was called 24 mm.
+        assert!((vertical_fov(18.0, 4.0 / 3.0) - 73.74).abs() < 0.01);
+    }
+
+    #[test]
+    fn coverage_is_what_the_picture_shows() {
+        for projection in [Projection::Natural, Projection::Straight] {
+            let view = View::virtual_camera(projection, [0.0; 2], 0.0, 60.0);
+            let [across, down] = coverage(projection, 60.0, 1.5);
+            for (screen, angle) in [([1.5, 0.0], across), ([0.0, 1.0], down)] {
+                let shown = view.dome_point_at(screen)[1].acos().to_degrees() * 2.0;
+                assert!((shown - angle).abs() < 0.5, "{projection:?}: {shown} {angle}");
+            }
+        }
+    }
+
+    #[test]
+    fn places_in_the_photo_and_directions_match() {
+        for lens in Lens::ALL {
+            for covers in [150.0, 180.0, 220.0, 280.0] {
+                let half = lens.half_angle(covers);
+                assert!((lens.radius(half, half) - 1.0).abs() < 1e-5);
+                for place in [[0.0, 0.0], [0.3, -0.5], [-0.7, 0.1], [0.6, 0.799]] {
+                    let back = lens.place(lens.direction(place, half), half);
+                    assert!(near(back, place), "{lens:?} {covers} {place:?} {back:?}");
+                }
+            }
+            // The bottom of the photo is +X, its right +Z.
+            assert!(near(lens.place([1.0, 0.0, 0.0], FRAC_PI_2), [0.0, 1.0]));
+            assert!(near(lens.place([0.0, -0.5, 0.5], FRAC_PI_2), [1.0, 0.0]));
+        }
+    }
+
+    #[test]
+    fn roll_puts_up_above_the_middle() {
+        for up in [[-1.0, 0.1, 0.1], [0.0, 1.0, 0.0], [0.2, -1.0, 0.3]].map(normalize) {
+            for rotation in [[0.6, 0.9], [-0.9, -0.7], [1.2, 0.1]] {
+                let roll = View::virtual_camera(Projection::Straight, rotation, 0.0, 60.0).roll_for(up);
+                let view = View::virtual_camera(Projection::Straight, rotation, roll, 60.0);
+                // A step from the middle towards up goes up the screen.
+                let middle = view.dome_point_at([0.0; 2]);
+                let step = normalize(std::array::from_fn(|i| middle[i] + 0.05 * up[i]));
+                let [x, y] = view.project_dome_point(step).unwrap();
+                assert!(x.abs() < 1e-3 && y > 0.01, "{up:?} {rotation:?}: {x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_camera_points_where_asked() {
+        for direction in [[0.0, 1.0, 0.0], [0.5, 0.7, -0.5], [-0.9, 0.1, 0.3], [-0.9, -0.3, 0.2], [0.2, -0.3, 0.9]].map(normalize) {
+            let view = View::virtual_camera(Projection::Straight, rotation_towards(direction), 0.0, 50.0);
+            assert!(near(view.project_dome_point(direction).unwrap(), [0.0, 0.0]), "{direction:?}");
+            for side in SIDES {
+                let aim = EdgeAim::new(side);
+                let half = aim.half(20.0, 1.5);
+                let aim = aim.towards(direction, half, 0.17);
+                let view = View::sliding(aim, 0.0, 20.0, 1.5);
+                // It reaches neither past the edge nor up to the pole.
+                if direction[1] > half && direction[1] < 0.9 {
+                    let middle = view.project_dome_point(direction).unwrap();
+                    assert!(near(middle, [0.0, 0.0]), "{side:?} {direction:?} {middle:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn known_lenses_are_recognised() {
+        for name in [
+            "EF8-15mm f/4L FISHEYE USM",
+            "AF-S Fisheye Nikkor 8-15mm f/3.5-4.5E ED",
+            "8.0-15.0 mm f/3.5-4.5",
+            "4.5mm F2.8 EX DC HSM Circular Fisheye",
+            "Sigma 8mm F4 EX Circular Fisheye",
+        ] {
+            assert_eq!(Lens::known(name), Some(Lens::Equisolid), "{name}");
+        }
+        for name in ["", "EF24-70mm f/2.8L II USM", "Sigma 8mm F3.5 EX DG Circular Fisheye", "18.0-55.0 mm f/3.5-5.6"] {
+            assert_eq!(Lens::known(name), None, "{name}");
+        }
     }
 
     #[test]
@@ -545,7 +679,7 @@ mod tests {
 
     #[test]
     fn dome_pole_projects_to_the_centre() {
-        let p = View::hemisphere([0.0, 0.0]).project_dome_point([0.0, 1.0, 0.0]);
+        let p = View::virtual_camera(Projection::Natural, [0.0; 2], 0.0, 60.0).project_dome_point([0.0, 1.0, 0.0]);
         assert_eq!(p, Some([0.0, 0.0]));
     }
 
@@ -557,13 +691,13 @@ mod tests {
     fn aiming_keeps_the_grabbed_point_under_the_pointer() {
         for projection in [Projection::Natural, Projection::Straight] {
             for (rotation, roll) in [([0.0, 0.0], 0.0), ([0.4, -0.3], 0.0), ([-0.6, 0.5], 25.0)] {
-                let view = View::virtual_camera(projection, rotation, roll, 35.0);
+                let view = View::virtual_camera(projection, rotation, roll, 54.4);
                 let point = view.dome_point_at([0.3, -0.4]);
                 assert!(near(view.project_dome_point(point).unwrap(), [0.3, -0.4]));
-                assert!(near(view.aim(rotation, point, [0.3, -0.4]), rotation));
+                assert!(near(view.aim(rotation, point, [0.3, -0.4], FRAC_PI_2), rotation));
 
-                let turned = view.aim(rotation, point, [-0.5, 0.2]);
-                let view = View::virtual_camera(projection, turned, roll, 35.0);
+                let turned = view.aim(rotation, point, [-0.5, 0.2], FRAC_PI_2);
+                let view = View::virtual_camera(projection, turned, roll, 54.4);
                 let now = view.project_dome_point(point).unwrap();
                 assert!(near(now, [-0.5, 0.2]), "{projection:?} {rotation:?}: {now:?}");
             }
@@ -574,7 +708,7 @@ mod tests {
     fn straight_projection_keeps_lines_straight() {
         // Points along a straight line in the world, seen from the centre.
         let bend = |projection| {
-            let view = View::virtual_camera(projection, [0.2, 0.1], 10.0, 24.0);
+            let view = View::virtual_camera(projection, [0.2, 0.1], 10.0, 73.7);
             let [a, b, c] = [-0.5f32, 0.1, 0.5].map(|x| {
                 let p = [x, 1.0, 0.45];
                 let n = dot(p, p).sqrt();
@@ -591,9 +725,9 @@ mod tests {
     #[test]
     fn a_sliding_frame_puts_the_edge_on_its_border() {
         for side in SIDES {
-            for focal in [24.0, 50.0, 200.0] {
+            for fov in [73.7, 39.6, 10.3] {
                 let aim = EdgeAim::new(side);
-                let view = View::sliding(aim, 0.0, focal, 1.5);
+                let view = View::sliding(aim, 0.0, fov, 1.5);
                 let expected = match side {
                     Side::Bottom => [0.0, -1.0],
                     Side::Top => [0.0, 1.0],
@@ -614,7 +748,7 @@ mod tests {
         for azimuth in [0.0, 0.7, 3.0] {
             for height in [None, Some(0.2), Some(1.5)] {
                 let aim = EdgeAim { side: Side::Bottom, azimuth, height };
-                let view = View::sliding(aim, 0.0, 24.0, 1.5);
+                let view = View::sliding(aim, 0.0, 73.7, 1.5);
                 let (out, along) = aim.directions();
                 // A vertical line in the world, off to the side.
                 let x = [0.3, 0.9, 1.6].map(|h| {
@@ -631,17 +765,17 @@ mod tests {
         for side in SIDES {
             for roll in [0.0, 20.0] {
                 let aim = EdgeAim { height: Some(1.2), ..EdgeAim::new(side) };
-                let half = aim.half(35.0, 1.5);
-                let view = View::sliding(aim, roll, 35.0, 1.5);
+                let half = aim.half(54.4, 1.5);
+                let view = View::sliding(aim, roll, 54.4, 1.5);
                 let point = view.dome_point_at([0.1, 0.2]);
                 let moved = aim.follow(&view, point, [0.25, 0.05], half);
-                let now = View::sliding(moved, roll, 35.0, 1.5).project_dome_point(point).unwrap();
+                let now = View::sliding(moved, roll, 54.4, 1.5).project_dome_point(point).unwrap();
                 assert!(near(now, [0.25, 0.05]), "{side:?} {now:?}");
             }
         }
         let aim = EdgeAim { height: Some(0.8), ..EdgeAim::new(Side::Bottom) };
-        let half = aim.half(24.0, 1.5);
-        let view = View::sliding(aim, 0.0, 24.0, 1.5);
+        let half = aim.half(73.7, 1.5);
+        let view = View::sliding(aim, 0.0, 73.7, 1.5);
         let (edge, _) = aim.directions();
         assert_eq!(aim.follow(&view, edge, [0.0, -0.98], half).height, None);
         assert!(aim.follow(&view, edge, [0.0, -0.8], half).height.is_some());
@@ -651,7 +785,7 @@ mod tests {
     fn switching_to_a_sliding_frame_keeps_the_direction() {
         for side in SIDES {
             let aim = EdgeAim { azimuth: EdgeAim::new(side).azimuth + 0.2, ..EdgeAim::new(side) };
-            let half = aim.half(35.0, 1.5);
+            let half = aim.half(54.4, 1.5);
             let back = EdgeAim::from_rotation(aim.to_rotation(half));
             assert_eq!(back.side, side);
             assert!((back.azimuth - aim.azimuth).sin().abs() < 1e-3);
@@ -662,15 +796,15 @@ mod tests {
     #[test]
     fn every_lens_reaches_the_edge_at_90_degrees() {
         for lens in Lens::ALL {
-            assert_eq!(lens.radius(0.0), 0.0);
-            assert!((lens.radius(FRAC_PI_2) - 1.0).abs() < 1e-6, "{lens:?}");
+            assert_eq!(lens.radius(0.0, FRAC_PI_2), 0.0);
+            assert!((lens.radius(FRAC_PI_2, FRAC_PI_2) - 1.0).abs() < 1e-6, "{lens:?}");
         }
     }
 
     #[test]
     fn roll_turns_the_picture_clockwise() {
-        let level = View::virtual_camera(Projection::Straight, [0.0; 2], 0.0, 24.0);
-        let rolled = View::virtual_camera(Projection::Straight, [0.0; 2], 90.0, 24.0);
+        let level = View::virtual_camera(Projection::Straight, [0.0; 2], 0.0, 73.7);
+        let rolled = View::virtual_camera(Projection::Straight, [0.0; 2], 90.0, 73.7);
         let top = level.dome_point_at([0.0, 0.5]);
         assert!(near(rolled.project_dome_point(top).unwrap(), [0.5, 0.0]));
     }

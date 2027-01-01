@@ -17,7 +17,7 @@ fn main() -> eframe::Result {
             .with_title(TITLE)
             .with_icon(icon)
             .with_app_id("fisheye-processor")
-            .with_inner_size([1200.0, 860.0])
+            .with_inner_size([1400.0, 860.0])
             .with_min_inner_size(MIN_SIZE),
         ..Default::default()
     };

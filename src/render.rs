@@ -240,7 +240,7 @@ impl Renderer {
         });
 
         let t = (view.fov.to_radians() / 2.0).tan();
-        let circle = fisheye.circle;
+        let (circle, half) = (fisheye.circle, fisheye.half_angle());
         let (sin, cos) = fisheye.rotation.to_radians().sin_cos();
         let (pw, ph) = (photo.size.0 as f32, photo.size.1 as f32);
         let v4 = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
@@ -249,8 +249,8 @@ impl Renderer {
             v4(view.up, t),
             v4(view.back, 0.0),
             v4(view.position, fisheye.lens as u32 as f32),
-            v4(view.dome[0], 0.0),
-            v4(view.dome[1], 0.0),
+            v4(view.dome[0], half),
+            v4(view.dome[1], fisheye.lens.spread(half)),
             v4(view.dome[2], 0.0),
             [
                 circle.center[0] / pw,

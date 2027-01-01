@@ -3,8 +3,8 @@ struct Params {
     up: vec4f,       // w: vertical extent at unit distance
     back: vec4f,
     position: vec4f, // w: lens, numbered as in `geometry::Lens`
-    dome0: vec4f,
-    dome1: vec4f,
+    dome0: vec4f,    // w: half of what the lens covers, in radians
+    dome1: vec4f,    // w: the lens's spread there
     dome2: vec4f,
     circle: vec4f,   // centre (uv), radius (uv)
     spin: vec4f,     // cos, sin of the image rotation; output width, height
@@ -19,13 +19,13 @@ fn fullscreen(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
 }
 
-// The same as `geometry::Lens::radius`.
-fn lens_radius(angle: f32) -> f32 {
+// The same as `geometry::Lens::spread`.
+fn lens_spread(angle: f32) -> f32 {
     switch u32(params.position.w) {
-        case 1u: { return sin(angle / 2.0) * 1.4142135623731; }
+        case 1u: { return sin(angle / 2.0); }
         case 2u: { return tan(angle / 2.0); }
         case 3u: { return sin(angle); }
-        default: { return angle / 1.5707963267949; }
+        default: { return angle; }
     }
 }
 
@@ -43,10 +43,10 @@ fn trace(pixel: vec2f) -> Hit {
 
     let n = length(p.xz);
     let angle = atan2(n, p.y);
-    let q = p.zx / max(n, 1e-9) * lens_radius(angle);
+    let q = p.zx / max(n, 1e-9) * lens_spread(angle) / params.dome1.w;
     let turned = vec2f(params.spin.x * q.x - params.spin.y * q.y, params.spin.y * q.x + params.spin.x * q.y);
     let uv = params.circle.xy + turned * params.circle.zw;
-    return Hit(uv, angle <= 1.5707963267949 && all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0)));
+    return Hit(uv, angle <= params.dome0.w && all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0)));
 }
 
 // Weight of a pixel at distance `x` when enlarging: a cubic curve between sharp

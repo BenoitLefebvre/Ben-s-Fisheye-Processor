@@ -43,6 +43,18 @@ impl Format {
     }
 }
 
+/// A path in this folder that no file has yet.
+pub fn free_path(folder: &Path, name: &str, format: Format) -> PathBuf {
+    let extension = format.extension();
+    let mut path = folder.join(format!("{name}.{extension}"));
+    let mut copy = 2;
+    while path.exists() {
+        path = folder.join(format!("{name} ({copy}).{extension}"));
+        copy += 1;
+    }
+    path
+}
+
 /// `exif` is an optional metadata block from `Metadata::to_exif`.
 pub fn encode(image: &RgbaImage, format: Format, exif: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();

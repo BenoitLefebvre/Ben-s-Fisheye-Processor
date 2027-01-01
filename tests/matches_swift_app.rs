@@ -21,7 +21,7 @@ fn setup() -> (Renderer, Photo, Circle) {
 }
 
 fn fisheye(circle: Circle, rotation: f32) -> Fisheye {
-    Fisheye { circle, lens: Lens::Equidistant, rotation }
+    Fisheye { circle, lens: Lens::Equidistant, covers: 180.0, rotation }
 }
 
 /// Mean difference per channel, in levels out of 255.
@@ -48,21 +48,14 @@ fn check(name: &str, ours: &RgbaImage, limit: f64) {
 #[test]
 fn virtual_camera() {
     let (renderer, photo, circle) = setup();
-    for (name, rotation, focal, spin, w, h) in [
-        ("vc_a.png", [0.0, 0.0], 24.0, 0.0, 1280, 960),
-        ("vc_b.png", [0.5, 0.3], 24.0, 0.0, 1280, 960),
-        ("vc_c.png", [-0.3, 0.6], 35.0, 30.0, 960, 1280),
+    for (name, rotation, fov, spin, w, h) in [
+        ("vc_a.png", [0.0, 0.0], 73.7, 0.0, 1280, 960),
+        ("vc_b.png", [0.5, 0.3], 73.7, 0.0, 1280, 960),
+        ("vc_c.png", [-0.3, 0.6], 54.4, 30.0, 960, 1280),
     ] {
-        let view = View::virtual_camera(Projection::Natural, rotation, 0.0, focal);
+        let view = View::virtual_camera(Projection::Natural, rotation, 0.0, fov);
         check(name, &renderer.render(&photo, fisheye(circle, spin), &view, w, h).unwrap(), 2.0);
     }
-}
-
-#[test]
-fn hemisphere_view() {
-    let (renderer, photo, circle) = setup();
-    let view = View::hemisphere([0.5, 0.3]);
-    check("hemi_b.png", &renderer.render(&photo, fisheye(circle, 30.0), &view, 368, 300).unwrap(), 2.0);
 }
 
 #[test]

@@ -9,6 +9,7 @@ pub mod detect;
 pub mod export;
 pub mod geometry;
 pub mod import;
+pub mod level;
 pub mod metadata;
 pub mod panorama;
 pub mod preferences;

@@ -1,7 +1,9 @@
 //! Compares pictures of a known scene with what an ideal camera would see.
 
 use fisheye_processor::geometry::*;
+use fisheye_processor::level::{self, Pointed};
 use fisheye_processor::render::Renderer;
+use fisheye_processor::settings::Settings;
 use image::RgbaImage;
 use rayon::prelude::*;
 
@@ -46,7 +48,21 @@ fn draw(width: u32, height: u32, colour: impl Fn(f32, f32) -> [f32; 3] + Sync) -
     out
 }
 
-fn photo(lens: Lens) -> RgbaImage {
+/// What a fisheye lens covering this many degrees sees.
+fn photo(lens: Lens, covers: f32, scene: impl Fn(V) -> [f32; 3] + Sync) -> RgbaImage {
+    let half = lens.half_angle(covers);
+    // Undo the lens by bisection, independent of the shader's formulas.
+    const STEPS: usize = 20_000;
+    let angles: Vec<f32> = (0..=STEPS)
+        .map(|i| {
+            let (mut low, mut high) = (0.0, half);
+            for _ in 0..24 {
+                let angle = (low + high) / 2.0;
+                if lens.radius(angle, half) < i as f32 / STEPS as f32 { low = angle } else { high = angle }
+            }
+            low
+        })
+        .collect();
     let middle = PHOTO as f32 / 2.0;
     draw(PHOTO, PHOTO, |x, y| {
         let (u, v) = ((x - middle) / middle, (y - middle) / middle);
@@ -54,13 +70,9 @@ fn photo(lens: Lens) -> RgbaImage {
         if r > 1.0 {
             return [0.0; 3];
         }
-        // Undo the lens by bisection, independent of the shader's formulas.
-        let (mut low, mut high) = (0.0, std::f32::consts::FRAC_PI_2);
-        for _ in 0..24 {
-            let angle = (low + high) / 2.0;
-            if lens.radius(angle) < r { low = angle } else { high = angle }
-        }
-        let (s, c) = low.sin_cos();
+        let at = r * STEPS as f32;
+        let i = (at as usize).min(STEPS - 1);
+        let (s, c) = (angles[i] + (angles[i + 1] - angles[i]) * (at - i as f32)).sin_cos();
         scene([v / r.max(1e-6) * s, c, u / r.max(1e-6) * s])
     })
 }
@@ -80,9 +92,9 @@ fn the_edge_on_the_border_looks_like_an_ideal_shift_lens() {
     let (width, height) = (1200, 900);
     let renderer = Renderer::new().unwrap();
     let circle = Circle { center: [PHOTO as f32 / 2.0; 2], radius: PHOTO as f32 / 2.0 };
-    let view = View::sliding(EdgeAim::new(Side::Bottom), 0.0, 24.0, 4.0 / 3.0);
+    let view = View::sliding(EdgeAim::new(Side::Bottom), 0.0, 73.7, 4.0 / 3.0);
     // Facing the house squarely, with the horizon on the lower border.
-    let t = (angle_of_view(24.0).to_radians() / 2.0).tan();
+    let t = (73.7f32.to_radians() / 2.0).tan();
     let ideal = draw(width, height, |x, y| {
         let across = (x / width as f32 * 2.0 - 1.0) * t * 4.0 / 3.0;
         scene([1.0, (2.0 - 2.0 * y / height as f32) * t, across])
@@ -90,19 +102,95 @@ fn the_edge_on_the_border_looks_like_an_ideal_shift_lens() {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-output/edges");
     std::fs::create_dir_all(&folder).unwrap();
     ideal.save(folder.join("ideal.png")).unwrap();
-    for lens in Lens::ALL {
-        let photo = photo(lens);
-        photo.save(folder.join(format!("photo-{lens:?}.png"))).unwrap();
+    let wide = [Lens::Equidistant, Lens::Equisolid, Lens::Stereographic].map(|lens| (lens, 220.0));
+    for (lens, covers) in Lens::ALL.map(|lens| (lens, 180.0)).into_iter().chain(wide) {
+        let photo = photo(lens, covers, scene);
+        photo.save(folder.join(format!("photo-{lens:?}-{covers}.png"))).unwrap();
         let photo = renderer.upload(&photo);
-        let render = |lens| {
-            let fisheye = Fisheye { circle, lens, rotation: 0.0 };
+        let render = |lens, covers| {
+            let fisheye = Fisheye { circle, lens, covers, rotation: 0.0 };
             renderer.render(&photo, fisheye, &view, width, height).unwrap()
         };
-        let right = render(lens);
-        right.save(folder.join(format!("{lens:?}.png"))).unwrap();
-        let wrong = if lens == Lens::Equidistant { Lens::Equisolid } else { Lens::Equidistant };
-        let (right, wrong) = (error(&right, &ideal), error(&render(wrong), &ideal));
-        println!("{lens:?}: {right:.2}, with the wrong lens {wrong:.2}");
-        assert!(right < 3.0 && wrong > right * 5.0, "{lens:?}: {right:.2} and {wrong:.2}");
+        let right = render(lens, covers);
+        right.save(folder.join(format!("{lens:?}-{covers}.png"))).unwrap();
+        let wrong = if covers != 180.0 {
+            render(lens, 180.0)
+        } else if lens == Lens::Equidistant {
+            render(Lens::Equisolid, covers)
+        } else {
+            render(Lens::Equidistant, covers)
+        };
+        let (right, wrong) = (error(&right, &ideal), error(&wrong, &ideal));
+        println!("{lens:?} {covers}: {right:.2}, with the wrong lens {wrong:.2}");
+        assert!(right < 3.0 && wrong > right * 5.0, "{lens:?} {covers}: {right:.2} and {wrong:.2}");
+    }
+}
+
+/// Turns a direction around the axis from one direction to another, by an angle
+/// in degrees.
+fn tilt(v: V, from: V, to: V, degrees: f32) -> V {
+    let (s, c) = degrees.to_radians().sin_cos();
+    let (a, b) = (dot(v, from), dot(v, to));
+    std::array::from_fn(|i| v[i] + from[i] * (a * c - b * s - a) + to[i] * (a * s + b * c - b))
+}
+
+#[test]
+fn finds_which_way_is_up() {
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    // The scene has the sky at +Y, as when pointing up; turned, it is ahead.
+    for (pointed, held) in [(Pointed::Up, 0.0), (Pointed::Ahead, 90.0)] {
+        for (lean, turn) in [(0.0, 0.0), (12.0, 7.0), (-20.0, 15.0)] {
+            for (lens, covers) in [(Lens::Equisolid, 180.0), (Lens::Equidistant, 210.0)] {
+                // From the photo's directions to the scene's.
+                let to_scene = |v: V| tilt(tilt(v, y, z, turn), x, y, lean - held);
+                let photo = photo(lens, covers, |v| scene(to_scene(v)));
+                let circle = Circle { center: [PHOTO as f32 / 2.0; 2], radius: PHOTO as f32 / 2.0 };
+                let fisheye = Fisheye { circle, lens, covers, rotation: 0.0 };
+                let found = level::find(&level::prepare(&photo), PHOTO, fisheye, pointed);
+                let found = found.unwrap_or_else(|| panic!("{pointed:?} {lean} {turn} {lens:?}: nothing found"));
+                let off = dot(normalize(to_scene(found)), y).clamp(-1.0, 1.0).acos().to_degrees();
+                println!("{pointed:?} {lean} {turn} {lens:?}: {off:.2} degrees off");
+                assert!(off < 0.3, "{pointed:?} {lean} {turn} {lens:?}: {off}");
+            }
+        }
+    }
+    let noise = RgbaImage::from_fn(PHOTO, PHOTO, |x, y| {
+        let v = (x.wrapping_mul(2654435761) ^ y.wrapping_mul(974711)).wrapping_mul(1597334677) >> 24;
+        image::Rgba([v as u8, v as u8, v as u8, 255])
+    });
+    let circle = Circle::for_image(PHOTO, PHOTO);
+    let fisheye = Fisheye { circle, lens: Lens::Equisolid, covers: 180.0, rotation: 0.0 };
+    for pointed in Pointed::ALL {
+        assert_eq!(level::find(&level::prepare(&noise), PHOTO, fisheye, pointed), None);
+    }
+}
+
+/// Shows what is found in real photos, given in PHOTOS separated by colons:
+/// `PHOTOS=a.jpg:b.jpg cargo test --test straight_edges -- --ignored --nocapture`
+#[test]
+#[ignore = "needs photos"]
+fn level_in_real_photos() {
+    let renderer = Renderer::new().unwrap();
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-output/level");
+    std::fs::create_dir_all(&folder).unwrap();
+    for path in std::env::var("PHOTOS").unwrap_or_default().split(':') {
+        let path = std::path::Path::new(path);
+        let photo = fisheye_processor::import::load(path).unwrap();
+        let circle = fisheye_processor::detect::find_circle(&photo).unwrap();
+        let fisheye = Fisheye { circle, lens: Lens::Equisolid, covers: 180.0, rotation: 0.0 };
+        let (gray, uploaded) = (level::prepare(&photo), renderer.upload(&photo));
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        for pointed in [Pointed::Ahead, Pointed::Up] {
+            let start = std::time::Instant::now();
+            let found = level::find(&gray, photo.width(), fisheye, pointed);
+            let off = found.map(|v| dot(v, pointed.zenith()).acos().to_degrees());
+            println!("{name} {pointed:?}: {found:.2?}, {off:.1?} from expected, {:?}", start.elapsed());
+            let Some(zenith) = found else { continue };
+            for (i, rotation) in [[0.0, 0.0], [-0.7, 0.3], [0.7, -0.3], [0.0, 0.8]].into_iter().enumerate() {
+                let settings = Settings { circle: Some(circle), lens: Lens::Equisolid, rotation, zenith, level: true, ..Default::default() };
+                let picture = settings.render_camera(&renderer, &uploaded, (640, 480)).unwrap();
+                picture.save(folder.join(format!("{name}-{pointed:?}-{i}.png"))).unwrap();
+            }
+        }
     }
 }

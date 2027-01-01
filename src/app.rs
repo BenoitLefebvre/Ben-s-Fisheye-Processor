@@ -3,19 +3,21 @@
 use crate::correction::{self, Distortion};
 use crate::export::{self, Format, Options};
 use crate::geometry::{
-    self, AspectRatio, Circle, EdgeAim, Lens, Orientation, Projection, Side, Vec3, View,
+    self, AspectRatio, Circle, EdgeAim, Fisheye, Lens, Orientation, Projection, Side, Vec3, View,
 };
+use crate::level::{self, Pointed};
 use crate::metadata::Metadata;
 use crate::render::{Photo, Renderer};
-use crate::settings::{History, Mode, Settings};
+use crate::settings::{History, Mode, Picture, Settings, Work};
 use crate::updates::{self, Version};
 use crate::{detect, import, panorama, preferences};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke,
     TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
-use image::RgbaImage;
-use std::path::PathBuf;
+use image::{GrayImage, RgbaImage};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
 pub const TITLE: &str = "Ben's Fisheye Processor";
@@ -25,13 +27,21 @@ const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 pub const MIN_SIZE: Vec2 = vec2(800.0, 650.0);
 const UPDATE_BLUE: Color32 = Color32::from_rgb(0, 92, 138);
 const RED: Color32 = Color32::from_rgb(255, 40, 40);
+const DROP_BLUE: Color32 = Color32::from_rgb(0, 122, 255);
 /// Side of the icon in the top bar.
 const ICON_SIZE: f32 = 32.0;
 /// Height of a Mac title bar with a toolbar.
 const BAR_HEIGHT: f32 = 52.0;
-const EMPTY_PHOTO_HEIGHT: f32 = 300.0;
-const PHOTO_HEIGHT: f32 = 150.0;
-const HEMISPHERE_HEIGHT: f32 = 220.0;
+/// Space around and between the photo and the picture.
+const MARGIN: f32 = 20.0;
+/// Narrowest the photo's side can be, for its controls to fit.
+const PHOTO_SIDE: f32 = 320.0;
+/// Height of the small pictures, when there are several.
+const SMALL_HEIGHT: f32 = 50.0;
+/// One press of an arrow key, in half heights of the picture.
+const STEP: f32 = 0.01;
+const LABEL_WIDTH: f32 = 86.0;
+const VALUE_WIDTH: f32 = 44.0;
 /// How close to the circle's edge a drag resizes it instead of moving it.
 const EDGE_GRAB: f32 = 14.0;
 
@@ -41,15 +51,27 @@ struct Loaded {
     thumbnail: TextureHandle,
     detected: Option<Circle>,
     metadata: Arc<Metadata>,
+    /// The name of the lens that took the photo.
+    lens: Option<String>,
+    /// For finding which way is up.
+    gray: Arc<GrayImage>,
 }
+
+/// What the direction found as up depends on.
+type UpKey = (Fisheye, Pointed);
 
 /// Results coming back from background work. The number is the import it
 /// belongs to, so results for a photo that has been replaced are ignored.
 enum Message {
     Loaded(u64, Result<Loaded, String>),
-    Analyzed(u64, Result<Distortion, String>),
+    /// Also says for which picture.
+    Analyzed(u64, u32, Result<Distortion, String>),
+    Up(u64, UpKey, Option<Vec3>),
     Panorama(u64, PreviewKey, Result<RgbaImage, String>),
-    Exported(Result<PathBuf, String>),
+    /// Which picture is being saved, counting from one.
+    Exporting(usize),
+    /// What to tell the user.
+    Exported(Result<String, String>),
     /// Whether the user asked, and the newest version.
     Latest(bool, Result<Version, String>),
 }
@@ -84,6 +106,8 @@ struct ExportChoices {
     png: bool,
     quality: u8,
     location: bool,
+    /// Every picture, not just the one shown.
+    all: bool,
 }
 
 impl ExportChoices {
@@ -115,21 +139,36 @@ pub struct App {
     ctx: egui::Context,
     icon: TextureHandle,
     renderer: Arc<Renderer>,
+    /// Of the picture shown. `pictures` catches up in `sync`.
     pub settings: Settings,
+    /// Never empty.
+    pictures: Vec<Picture>,
+    current: usize,
+    last_picture: u32,
     history: History,
     loaded: Option<Loaded>,
     import_id: u64,
     loading: bool,
-    exporting: bool,
+    /// The picture being saved, and how many there are.
+    exporting: Option<(usize, usize)>,
     analyzing: bool,
+    /// Which way is up, if found.
+    up: Option<(UpKey, Option<Vec3>)>,
+    finding_up: bool,
     distortion: Option<Distortion>,
     camera: Preview,
-    hemisphere: Preview,
+    small: HashMap<u32, Preview>,
     panorama: Preview,
     /// The panorama preview being made in the background.
     panorama_job: Option<PreviewKey>,
-    /// The point of the dome being dragged.
+    /// The point of the dome being dragged in the picture.
     grabbed: Option<Vec3>,
+    /// From the pointer to the middle of the frame being dragged on the photo.
+    frame_offset: Option<Vec2>,
+    /// Whether the controls needed less often are shown.
+    advanced: bool,
+    /// Whether the picture has the window to itself.
+    larger: bool,
     tilt_before_drag: f32,
     grid: bool,
     editing_circle: bool,
@@ -141,8 +180,10 @@ pub struct App {
     latest: Option<fn() -> Result<Version, String>>,
     check_updates: bool,
     update: Update,
-    /// The folder where choices are remembered, and the lens last saved there.
-    remembered: Option<(PathBuf, Lens)>,
+    /// The folder where choices are remembered.
+    remembered: Option<PathBuf>,
+    /// The lens before the user changes it.
+    saved_lens: preferences::Choice,
     sender: mpsc::Sender<Message>,
     receiver: mpsc::Receiver<Message>,
     #[cfg(target_os = "macos")]
@@ -169,29 +210,38 @@ impl App {
             icon: load_icon(ctx)?,
             renderer: Arc::new(Renderer::new()?),
             settings: Settings::default(),
+            pictures: vec![Picture { id: 0, settings: Settings::default(), distortion: None }],
+            current: 0,
+            last_picture: 0,
             history: History::default(),
             loaded: None,
             import_id: 0,
             loading: false,
-            exporting: false,
+            exporting: None,
             analyzing: false,
+            up: None,
+            finding_up: false,
             distortion: None,
             camera: Preview::default(),
-            hemisphere: Preview::default(),
+            small: HashMap::new(),
             panorama: Preview::default(),
             panorama_job: None,
             grabbed: None,
+            frame_offset: None,
+            advanced: false,
+            larger: false,
             tilt_before_drag: 0.0,
             grid: false,
             editing_circle: false,
             circle_drag: None,
-            choices: ExportChoices { png: false, quality: 90, location: false },
+            choices: ExportChoices { png: false, quality: 90, location: false, all: false },
             export_dialog: false,
             notice: None,
             latest: None,
             check_updates: true,
             update: Update::Unknown,
             remembered: None,
+            saved_lens: (Lens::default(), 180.0),
             sender,
             receiver,
             #[cfg(target_os = "macos")]
@@ -202,10 +252,8 @@ impl App {
 
     /// Uses the choices saved in this folder, and saves them there when they change.
     pub fn remember_in(&mut self, folder: PathBuf) {
-        self.settings.lens = preferences::lens(&folder);
         self.check_updates = preferences::check_updates(&folder);
-        self.history.restart(self.settings);
-        self.remembered = Some((folder, self.settings.lens));
+        self.remembered = Some(folder);
     }
 
     /// Called once, on launch: checks for updates if the user allows it.
@@ -226,30 +274,86 @@ impl App {
 
     fn set_check_updates(&mut self, check: bool) {
         self.check_updates = check;
-        if let Some((folder, _)) = &self.remembered
+        if let Some(folder) = &self.remembered
             && let Err(error) = preferences::save_check_updates(folder, check)
         {
             self.notice = Some(Err(format!("This choice could not be remembered: {error}")));
         }
     }
 
+    /// The settings for a photo's lens: what the user chose for it before, else
+    /// what is known about it, else the last choice for unnamed lenses.
+    fn lens_for(&self, name: Option<&str>) -> preferences::Choice {
+        let remembered = |name| preferences::lens(self.remembered.as_ref()?, name);
+        let known = |name| Lens::known(name).map(|lens| (lens, 180.0));
+        name.and_then(|name| remembered(Some(name)).or_else(|| known(name)))
+            .or_else(|| remembered(None))
+            .unwrap_or((Lens::default(), 180.0))
+    }
+
     fn save_lens(&mut self) {
-        let lens = self.settings.lens;
-        if let Some((folder, saved)) = &mut self.remembered
-            && *saved != lens
+        let choice = (self.settings.lens, self.settings.covers);
+        if self.saved_lens == choice {
+            return;
+        }
+        self.saved_lens = choice;
+        let name = self.loaded.as_ref().and_then(|l| l.lens.as_deref());
+        if let Some(folder) = &self.remembered
+            && let Err(error) = preferences::save_lens(folder, name, choice)
         {
-            *saved = lens;
-            if let Err(error) = preferences::save_lens(folder, lens) {
-                self.notice = Some(Err(format!("The lens could not be remembered: {error}")));
-            }
+            self.notice = Some(Err(format!("The lens could not be remembered: {error}")));
+        }
+    }
+
+    pub fn pictures(&self) -> &[Picture] {
+        &self.pictures
+    }
+
+    /// Brings `pictures` up to date with the one shown, and with the photo's
+    /// settings, which they all share.
+    fn sync(&mut self) {
+        let picture = &mut self.pictures[self.current];
+        (picture.settings, picture.distortion) = (self.settings, self.distortion);
+        for picture in &mut self.pictures {
+            picture.settings = picture.settings.with_photo_of(&self.settings);
+        }
+    }
+
+    fn work(&mut self) -> Work {
+        self.sync();
+        Work { pictures: self.pictures.clone(), current: self.current }
+    }
+
+    fn show_picture(&mut self, index: usize) {
+        self.current = index.min(self.pictures.len() - 1);
+        let picture = self.pictures[self.current];
+        (self.settings, self.distortion) = (picture.settings, picture.distortion);
+        self.grabbed = None;
+        self.frame_offset = None;
+    }
+
+    /// Adds a picture that starts like the one shown.
+    fn add_picture(&mut self) {
+        self.sync();
+        self.last_picture += 1;
+        self.pictures.push(Picture { id: self.last_picture, ..self.pictures[self.current] });
+        self.show_picture(self.pictures.len() - 1);
+    }
+
+    fn remove_picture(&mut self) {
+        if self.pictures.len() > 1 {
+            self.sync();
+            self.pictures.remove(self.current);
+            self.show_picture(self.current);
         }
     }
 
     /// True while background work is running.
     pub fn busy(&self) -> bool {
         self.loading
-            || self.exporting
+            || self.exporting.is_some()
             || self.analyzing
+            || self.finding_up
             || self.panorama_job.is_some()
     }
 
@@ -279,6 +383,7 @@ impl App {
                     pixels.width().min(2048) as f32,
                     pixels.height().min(2048) as f32,
                 );
+                let metadata = Metadata::read(&path);
                 let small =
                     image::imageops::thumbnail(&pixels, (w as u32).max(1), (h as u32).max(1));
                 Loaded {
@@ -286,30 +391,65 @@ impl App {
                     photo: Arc::new(renderer.upload(&pixels)),
                     name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
                     thumbnail: ctx.load_texture("photo", to_egui(&small), TextureOptions::LINEAR),
-                    metadata: Arc::new(Metadata::read(&path)),
+                    lens: metadata.lens(),
+                    gray: Arc::new(level::prepare(&pixels)),
+                    metadata: Arc::new(metadata),
                 }
             });
             Message::Loaded(id, result)
         });
     }
 
-    /// Renders at full resolution and saves, in the background.
+    fn ask_for_photo(&mut self) {
+        let picked = rfd::FileDialog::new().add_filter("Images", import::EXTENSIONS).pick_file();
+        if let Some(path) = picked {
+            self.import(path);
+        }
+    }
+
+    /// Saves the picture shown at full resolution, in the background.
     pub fn export(&mut self, path: PathBuf, options: Options) {
+        self.sync();
+        let path = options.format.fix_extension(&path);
+        let done = format!("Saved to {}", path.display());
+        self.save(vec![(self.pictures[self.current], path)], options, done);
+    }
+
+    /// Saves every picture in a folder, without replacing any file.
+    pub fn export_all(&mut self, folder: &Path, options: Options) {
         let Some(loaded) = &self.loaded else { return };
-        self.exporting = true;
+        let name = loaded.name.clone();
+        self.sync();
+        let mut jobs: Vec<(Picture, PathBuf)> = Vec::new();
+        for (i, picture) in self.pictures.iter().enumerate() {
+            let name = format!("{}_{}", picture.settings.export_name(&name), i + 1);
+            jobs.push((*picture, export::free_path(folder, &name, options.format)));
+        }
+        let done = format!("Saved {} pictures in {}", jobs.len(), folder.display());
+        self.save(jobs, options, done);
+    }
+
+    fn save(&mut self, jobs: Vec<(Picture, PathBuf)>, options: Options, done: String) {
+        let Some(loaded) = &self.loaded else { return };
+        self.exporting = Some((1, jobs.len()));
         self.notice = None;
         let (photo, metadata) = (loaded.photo.clone(), loaded.metadata.clone());
-        let renderer = self.renderer.clone();
-        let (settings, distortion) = (self.settings, self.distortion);
-        let path = options.format.fix_extension(&path);
+        let (renderer, sender, ctx) = (self.renderer.clone(), self.sender.clone(), self.ctx.clone());
         self.in_background(move || {
             let exif = metadata.to_exif(options.location);
-            Message::Exported(
-                settings
-                    .render_export(&renderer, &photo, distortion)
-                    .and_then(|image| export::save(&image, options.format, exif, &path))
-                    .map(|()| path),
-            )
+            for (i, (picture, path)) in jobs.iter().enumerate() {
+                let _ = sender.send(Message::Exporting(i + 1));
+                ctx.request_repaint();
+                let saved = picture
+                    .settings
+                    .render_export(&renderer, &photo, picture.distortion)
+                    .and_then(|image| export::save(&image, options.format, exif.clone(), path));
+                if let Err(error) = saved {
+                    let before = if i > 0 { format!("Only {i} of {} were saved. ", jobs.len()) } else { String::new() };
+                    return Message::Exported(Err(before + &error));
+                }
+            }
+            Message::Exported(Ok(done))
         });
     }
 
@@ -326,30 +466,55 @@ impl App {
                                     Circle::for_image(loaded.photo.size.0, loaded.photo.size.1)
                                 }),
                             );
+                            (self.settings.lens, self.settings.covers) = self.lens_for(loaded.lens.as_deref());
+                            self.saved_lens = (self.settings.lens, self.settings.covers);
+                            self.advanced |= loaded.detected.is_none();
                             self.loaded = Some(loaded);
-                            self.history.restart(self.settings);
                             self.editing_circle = false;
                             self.circle_drag = None;
                             self.grabbed = None;
+                            self.frame_offset = None;
                             self.distortion = None;
                             self.analyzing = false;
                             self.panorama_job = None;
                             self.camera = Preview::default();
-                            self.hemisphere = Preview::default();
                             self.panorama = Preview::default();
+                            self.small.clear();
+                            self.up = None;
+                            self.finding_up = false;
+                            // A new photo starts with one picture, set up like
+                            // the last one.
+                            self.last_picture += 1;
+                            self.pictures = vec![Picture { id: self.last_picture, settings: self.settings, distortion: None }];
+                            self.current = 0;
+                            let work = self.work();
+                            self.history.restart(work);
                         }
                         Err(error) => self.notice = Some(Err(error)),
                     }
                 }
-                Message::Analyzed(id, result) if id == self.import_id => {
+                Message::Analyzed(id, picture, result) if id == self.import_id => {
                     self.analyzing = false;
-                    match result {
-                        Ok(distortion) if self.settings.correct => {
-                            self.distortion = Some(distortion);
+                    self.sync();
+                    // Another picture may be shown by now, or this one removed.
+                    if let Some(picture) = self.pictures.iter_mut().find(|p| p.id == picture) {
+                        match result {
+                            Ok(distortion) if picture.settings.correct => {
+                                picture.distortion = Some(distortion);
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                picture.settings.correct = false;
+                                self.notice = Some(Err(error));
+                            }
                         }
-                        Ok(_) => {}
-                        Err(error) => self.fail_correction(error),
                     }
+                    let picture = self.pictures[self.current];
+                    (self.settings, self.distortion) = (picture.settings, picture.distortion);
+                }
+                Message::Up(id, key, up) if id == self.import_id => {
+                    self.finding_up = false;
+                    self.up = Some((key, up));
                 }
                 Message::Panorama(id, key, result) if id == self.import_id => {
                     self.panorama_job = None;
@@ -370,18 +535,41 @@ impl App {
                         Err(_) => Update::Unknown,
                     };
                 }
+                Message::Exporting(picture) => {
+                    if let Some((current, _)) = &mut self.exporting {
+                        *current = picture;
+                    }
+                }
                 Message::Exported(result) => {
-                    self.exporting = false;
-                    self.notice = Some(result.map(|path| format!("Saved to {}", path.display())));
+                    self.exporting = None;
+                    self.notice = Some(result);
                 }
                 _ => {}
             }
         }
     }
 
-    fn fail_correction(&mut self, error: String) {
-        self.settings.correct = false;
-        self.notice = Some(Err(error));
+    /// Keeps `zenith` right for the photo's settings, if a picture needs it.
+    fn find_up(&mut self, ui: &Ui) {
+        let Some(loaded) = &self.loaded else { return };
+        if !self.settings.level && !self.pictures.iter().any(|p| p.settings.level) {
+            return;
+        }
+        let key = (self.settings.fisheye(loaded.photo.size), self.settings.pointed);
+        match self.up {
+            Some((found, up)) if found == key => {
+                self.settings.zenith = up.unwrap_or(key.1.zenith());
+            }
+            // Not again and again while a slider moves.
+            _ if self.finding_up || ui.input(|i| i.pointer.any_down()) => {}
+            _ => {
+                self.finding_up = true;
+                let (id, gray, width) = (self.import_id, loaded.gray.clone(), loaded.photo.size.0);
+                self.in_background(move || {
+                    Message::Up(id, key, level::find(&gray, width, key.0, key.1))
+                });
+            }
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
@@ -390,31 +578,70 @@ impl App {
         if let Some(path) = dropped {
             self.import(path);
         }
-        self.undo_keys(ui);
+        self.keys(ui);
+        self.find_up(ui);
 
         egui::Panel::top("bar")
             .exact_size(BAR_HEIGHT)
             .frame(egui::Frame::new().fill(Color32::BLACK).inner_margin(egui::Margin::symmetric(20, 0)))
             .show(ui, |ui| self.top_bar(ui));
-        egui::Panel::left("controls")
-            .exact_size(400.0)
-            .resizable(false)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.controls(ui));
-            });
         if self.notice.is_some() {
             egui::Panel::bottom("notice").show(ui, |ui| self.notice_bar(ui));
         }
+        if self.loaded.is_some() && !self.larger {
+            egui::Panel::bottom("controls")
+                .frame(egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(0, 12)))
+                .show(ui, |ui| self.controls(ui));
+            if self.pictures.len() > 1 && !self.editing_circle {
+                egui::Panel::bottom("pictures")
+                    .exact_size(SMALL_HEIGHT + 20.0)
+                    .frame(egui::Frame::new().fill(Color32::BLACK).inner_margin(egui::Margin::symmetric(MARGIN as i8, 8)))
+                    .show(ui, |ui| self.picture_strip(ui));
+            }
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Color32::BLACK))
-            .show(ui, |ui| self.result(ui));
+            .show(ui, |ui| self.workspace(ui));
         self.export_window();
 
         if self.loaded.is_some() {
             let (held, now) = ui.input(|i| (i.pointer.any_down(), i.time));
             self.save_lens();
-            if self.history.observe(self.settings, held, now) {
+            let work = self.work();
+            if self.history.observe(work, held, now) {
                 self.ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+    }
+
+    fn keys(&mut self, ui: &Ui) {
+        self.undo_keys(ui);
+        // A button reached with the Tab key, or a window, comes first.
+        let taken = ui.memory(|m| m.focused().is_some()) || self.export_dialog;
+        if self.loaded.is_none() || self.editing_circle || taken {
+            return;
+        }
+        use egui::{Key, Modifiers};
+        let pressed = |modifiers, key| ui.input_mut(|i| i.count_and_consume_key(modifiers, key)) as f32;
+        if pressed(Modifiers::NONE, Key::Space) > 0.0 {
+            self.larger = !self.larger;
+        }
+        if self.larger && pressed(Modifiers::NONE, Key::Escape) > 0.0 {
+            self.larger = false;
+        }
+        // Shift first: the plain keys would also match it.
+        for (modifiers, size) in [(Modifiers::SHIFT, 10.0 * STEP), (Modifiers::NONE, STEP)] {
+            let way = |more, less| (pressed(modifiers, more) - pressed(modifiers, less)) * size;
+            let step = [way(Key::ArrowRight, Key::ArrowLeft), way(Key::ArrowUp, Key::ArrowDown)];
+            let s = &mut self.settings;
+            match s.mode {
+                _ if step == [0.0; 2] => {}
+                Mode::VirtualCamera => s.nudge(step),
+                Mode::Panorama => {
+                    let limit = geometry::PANORAMA_TILT_LIMIT;
+                    let turn = step[1] * s.panorama_fov / 2.0;
+                    s.panorama_tilt = (s.panorama_tilt + turn).clamp(-limit, limit);
+                }
             }
         }
     }
@@ -432,22 +659,20 @@ impl App {
     }
 
     pub fn undo(&mut self) {
-        if let Some(settings) = self.history.undo() {
-            self.restore(settings);
+        if let Some(work) = self.history.undo() {
+            self.restore(work);
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(settings) = self.history.redo() {
-            self.restore(settings);
+        if let Some(work) = self.history.redo() {
+            self.restore(work);
         }
     }
 
-    fn restore(&mut self, settings: Settings) {
-        if settings.correct != self.settings.correct {
-            self.distortion = None;
-        }
-        self.settings = settings;
+    fn restore(&mut self, work: Work) {
+        self.pictures = work.pictures;
+        self.show_picture(work.current);
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -502,17 +727,13 @@ impl App {
                         });
                     });
                 ui.add_space(4.0);
-                let ready = self.loaded.is_some() && !self.exporting && !self.loading;
+                let ready = self.loaded.is_some() && self.exporting.is_none() && !self.loading;
                 if ui.add_enabled(ready, button("Export Image")).clicked() {
                     self.export_dialog = true;
+                    self.choices.all = false;
                 }
                 if ui.add_enabled(!self.loading, button("Import Image")).clicked() {
-                    let picked = rfd::FileDialog::new()
-                        .add_filter("Images", import::EXTENSIONS)
-                        .pick_file();
-                    if let Some(path) = picked {
-                        self.import(path);
-                    }
+                    self.ask_for_photo();
                 }
                 if let Update::Available(version) = self.update {
                     let update = ui.add(button(&format!("Update to v{version}")).fill(UPDATE_BLUE));
@@ -544,51 +765,73 @@ impl App {
         });
     }
 
+    /// The photo's side of the window and the picture's. They get the same
+    /// height when the picture is 4:3.
+    fn sides(&self, area: Rect) -> (Rect, Rect) {
+        let area = area.shrink2(vec2(MARGIN, 0.0));
+        let share = if self.settings.mode == Mode::Panorama { 0.25 } else { 3.0 / 7.0 };
+        let width = ((area.width() - MARGIN) * share).max(PHOTO_SIDE);
+        let (left, rest) = area.split_left_right_at_x(area.left() + width);
+        (left, rest.with_min_x(rest.left() + MARGIN))
+    }
+
+    /// Controls for the photo at the left, for the picture at the right.
     fn controls(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().slider_width = 270.0;
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.add_space(6.0);
-        ui.heading("Import");
-        self.photo_view(ui);
-        self.circle_controls(ui);
-        ui.separator();
-
-        ui.heading("Processing");
-        choice(ui, &mut self.settings.mode, [
-            (Mode::VirtualCamera, "Virtual Camera"),
-            (Mode::Panorama, "Panorama"),
-        ]);
-        self.hemisphere_view(ui);
-
-        ui.add_enabled_ui(self.loaded.is_some(), |ui| {
-            match self.settings.mode {
-                Mode::VirtualCamera => self.camera_controls(ui),
-                Mode::Panorama => self.panorama_controls(ui),
+        ui.spacing_mut().item_spacing.y = 8.0;
+        let (left, right) = self.sides(ui.available_rect_before_wrap());
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(MARGIN);
+            for (width, photo) in [(left.width(), true), (right.width(), false)] {
+                ui.allocate_ui_with_layout(vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.set_width(width);
+                    match self.settings.mode {
+                        _ if photo => self.photo_controls(ui),
+                        _ if self.editing_circle => {}
+                        Mode::VirtualCamera => self.camera_controls(ui),
+                        Mode::Panorama => self.panorama_controls(ui),
+                    }
+                });
+                ui.add_space(MARGIN);
             }
-            let rotation = &mut self.settings.image_rotation;
-            ui.weak(format!("Image Rotation: {rotation:.0}°"));
-            ends(ui, "-180°", "+180°", |ui| {
-                resettable_slider(ui, "Image Rotation", rotation, -180.0, 180.0, 0.0);
-            });
+        });
+    }
+
+    fn photo_controls(&mut self, ui: &mut Ui) {
+        if !self.editing_circle {
             ui.horizontal(|ui| {
+                let advanced = egui::Button::new("Advanced").selected(self.advanced);
+                if ui.add(advanced).on_hover_text("More settings for the photo and the picture").clicked() {
+                    self.advanced = !self.advanced;
+                }
                 if ui.button("Re-center").on_hover_text("Point back at the middle of the photo").clicked() {
                     self.settings.rotation = [0.0; 2];
                     self.settings.edge = EdgeAim::new(self.settings.edge.side);
                     self.settings.roll = 0.0;
                     self.settings.panorama_tilt = 0.0;
                 }
-                if ui.button("Reset All").on_hover_text("Everything except the circle and the lens").clicked() {
-                    self.settings = Settings {
-                        mode: self.settings.mode,
-                        circle: self.settings.circle,
-                        lens: self.settings.lens,
-                        ..Default::default()
-                    };
-                    self.distortion = None;
+                if ui.button("Add Picture").on_hover_text("Make another picture from this photo").clicked() {
+                    self.add_picture();
                 }
             });
-        });
-        ui.add_space(12.0);
+        }
+        if self.advanced || self.editing_circle {
+            self.circle_controls(ui);
+        }
+        if self.advanced && !self.editing_circle {
+            self.lens_controls(ui);
+            let rotation = &mut self.settings.image_rotation;
+            let value = format!("{rotation:.0}°");
+            row(ui, "Turn Photo", &value, |ui| {
+                resettable_slider(ui, "Turn Photo", rotation, -180.0, 180.0, 0.0);
+            });
+            if ui.button("Reset All").on_hover_text("Everything except the circle and the lens").clicked() {
+                self.settings = Settings { mode: self.settings.mode, ..Default::default() }
+                    .with_photo_of(&Settings { image_rotation: 0.0, ..self.settings });
+                self.distortion = None;
+            }
+        }
     }
 
     fn circle_controls(&mut self, ui: &mut Ui) {
@@ -615,13 +858,16 @@ impl App {
             });
         });
         let (min, max) = Circle::radius_range(size);
-        ends(ui, "-", "+", |ui| {
+        row(ui, "Circle Size", "", |ui| {
             slider(ui, "Circle Size", &mut circle.radius, min, max);
         });
-        ui.horizontal(|ui| {
-            let label = ui.weak("Lens Type").id;
+        self.settings.circle = Some(circle);
+    }
+
+    fn lens_controls(&mut self, ui: &mut Ui) {
+        row(ui, "Lens Type", "", |ui| {
             egui::ComboBox::from_id_salt("lens")
-                .width(170.0)
+                .width(ui.available_width())
                 .selected_text(self.settings.lens.label())
                 .show_ui(ui, |ui| {
                     for lens in Lens::ALL {
@@ -629,36 +875,102 @@ impl App {
                     }
                 })
                 .response
-                .labelled_by(label)
                 .on_hover_text("If straight lines look bent with Straight Lines, try another type");
         });
-        self.settings.circle = Some(circle);
+        let s = &mut self.settings;
+        s.covers = s.covers.min(s.lens.covers_max());
+        let value = format!("{:.0}°", s.covers);
+        row(ui, "Lens Covers", &value, |ui| {
+            let help = "What the lens sees from edge to edge. Most fisheye lenses see 180°";
+            resettable_slider(ui, "Lens Covers", &mut s.covers, geometry::COVERS_MIN, s.lens.covers_max(), 180.0)
+                .on_hover_text(help);
+        });
+        s.covers = s.covers.round();
+        let name = self.loaded.as_ref().and_then(|l| l.lens.as_deref());
+        if let Some(name) = name {
+            let text = if Lens::known(name) == Some(self.settings.lens) && self.settings.covers == 180.0 {
+                format!("Right for the {name}")
+            } else {
+                format!("Remembered for the {name}")
+            };
+            ui.add(egui::Label::new(RichText::new(text).small().weak()).truncate());
+        }
     }
 
     fn camera_controls(&mut self, ui: &mut Ui) {
+        let (fov, aspect) = (self.settings.camera_fov(), self.settings.camera_aspect());
         let s = &mut self.settings;
-        choice(ui, &mut s.projection, [
-            (Projection::Natural, "Natural"),
-            (Projection::Straight, "Straight Lines"),
-        ]);
-        if s.projection == Projection::Straight {
-            ui.horizontal(|ui| {
-                let mut upright = s.upright;
-                ui.checkbox(&mut upright, "Keep Lines Upright").on_hover_text(
-                    "Slides the frame along the hemisphere's edge instead of tilting the camera",
-                );
-                s.set_upright(upright);
-                if s.edge.height.is_some() && upright {
-                    let button = ui.button("Touch Border");
-                    if button.on_hover_text("Put the hemisphere's edge on the picture's border").clicked() {
-                        s.edge.height = None;
+        let value = format!("{:.0}mm", s.focal_length);
+        row(ui, "Zoom", &value, |ui| {
+            let [across, down] = geometry::coverage(s.projection, fov, aspect);
+            logarithmic_slider(ui, "Zoom", &mut s.focal_length, geometry::FOCAL_MIN, geometry::FOCAL_MAX)
+                .on_hover_text(format!(
+                    "Like this lens on a full-frame camera. Covers {across:.0}° x {down:.0}°"
+                ));
+        });
+        row(ui, "Shape", "", |ui| {
+            for a in AspectRatio::ALL {
+                ui.selectable_value(&mut s.aspect, a, a.label());
+            }
+            ui.separator();
+            for o in Orientation::ALL {
+                ui.selectable_value(&mut s.orientation, o, o.label());
+            }
+        });
+        // Keeping lines upright has its own way of staying level.
+        if !s.slides() {
+            row(ui, "Horizon", "", |ui| {
+                let help = "Keeps the picture upright wherever you aim, using the vertical lines in the photo";
+                ui.checkbox(&mut s.level, "Keep Level").on_hover_text(help);
+                if s.level {
+                    ui.separator();
+                    for pointed in Pointed::ALL {
+                        ui.selectable_value(&mut s.pointed, pointed, pointed.label())
+                            .on_hover_text("Where the camera pointed when it took the photo");
                     }
                 }
             });
+            if s.level && matches!(self.up, Some((_, None))) {
+                row(ui, "", "", |ui| {
+                    let help = "This assumes the camera was held straight. To adjust the picture, use Tilt, under Advanced";
+                    ui.weak("No vertical lines found in the photo").on_hover_text(help);
+                });
+            }
         }
+        if !self.advanced {
+            return;
+        }
+        let value = format!("{:.1}°", s.roll);
+        row(ui, "Tilt", &value, |ui| {
+            resettable_slider(ui, "Tilt", &mut s.roll, -45.0, 45.0, 0.0);
+        });
+        row(ui, "Style", "", |ui| {
+            for (projection, label, help) in [
+                (Projection::Straight, "Straight Lines", "Draws like an ordinary lens"),
+                (Projection::Natural, "Natural", "Keeps shapes natural and bends straight lines"),
+            ] {
+                ui.selectable_value(&mut s.projection, projection, label).on_hover_text(help);
+            }
+        });
+        if s.projection == Projection::Natural {
+            self.correction_controls(ui);
+            return;
+        }
+        row(ui, "", "", |ui| {
+            let mut upright = s.upright;
+            ui.checkbox(&mut upright, "Keep Lines Upright").on_hover_text(
+                "Slides the frame along the edge of the photo instead of tilting the camera",
+            );
+            s.set_upright(upright);
+            if s.edge.height.is_some() && upright {
+                let button = ui.button("Touch Border");
+                if button.on_hover_text("Put the photo's edge on the picture's border").clicked() {
+                    s.edge.height = None;
+                }
+            }
+        });
         if s.slides() {
-            ui.horizontal(|ui| {
-                ui.weak("Hemisphere Edge");
+            row(ui, "Photo's Edge", "", |ui| {
                 for (side, label) in [
                     (Side::Bottom, "Bottom"),
                     (Side::Left, "Left"),
@@ -671,152 +983,322 @@ impl App {
                 }
             });
         }
-        let angle = geometry::angle_of_view(s.focal_length);
-        ui.weak(format!("Lens Focal Length: {:.0}mm - FOV: {angle:.1}°", s.focal_length));
-        ends(ui, "24mm", "200mm", |ui| {
-            slider(ui, "Lens Focal Length", &mut s.focal_length, geometry::FOCAL_MIN, geometry::FOCAL_MAX);
+    }
+
+    fn correction_controls(&mut self, ui: &mut Ui) {
+        row(ui, "", "", |ui| {
+            if ui.checkbox(&mut self.settings.correct, "AI Rectilinear Processing").changed() {
+                self.distortion = None;
+            }
         });
-        ui.weak(format!("Level Horizon: {:.1}°", s.roll));
-        ends(ui, "-45°", "+45°", |ui| {
-            resettable_slider(ui, "Level Horizon", &mut s.roll, -45.0, 45.0, 0.0);
-        });
-        ui.horizontal(|ui| {
-            let label = ui.weak("Orientation").id;
-            egui::ComboBox::from_id_salt("orientation")
-                .width(100.0)
-                .selected_text(s.orientation.label())
-                .show_ui(ui, |ui| {
-                    for o in Orientation::ALL {
-                        ui.selectable_value(&mut s.orientation, o, o.label());
-                    }
-                })
-                .response
-                .labelled_by(label);
-            let label = ui.weak("Aspect Ratio").id;
-            egui::ComboBox::from_id_salt("aspect")
-                .width(60.0)
-                .selected_text(s.aspect.label())
-                .show_ui(ui, |ui| {
-                    for a in AspectRatio::ALL {
-                        ui.selectable_value(&mut s.aspect, a, a.label());
-                    }
-                })
-                .response
-                .labelled_by(label);
-        });
-        if let Some(loaded) = &self.loaded {
-            let (w, h) = geometry::full_resolution(
-                self.settings.camera_aspect(),
-                loaded.photo.size,
-                self.renderer.max_size(),
-            );
-            ui.small(format!("Export size: {w} x {h}px"));
+        if self.settings.correct {
+            let strength = &mut self.settings.strength;
+            let value = format!("{:+.0}%", *strength * 100.0);
+            row(ui, "Strength", &value, |ui| {
+                slider(ui, "Correction Strength", strength, correction::STRENGTH_MIN, correction::STRENGTH_MAX);
+            });
         }
     }
 
     fn panorama_controls(&mut self, ui: &mut Ui) {
         let s = &mut self.settings;
-        ui.weak(format!("Vertical Field of View: {:.0}°", s.panorama_fov));
-        ends(ui, "10°", "80°", |ui| {
-            slider(ui, "Vertical Field of View", &mut s.panorama_fov, geometry::PANORAMA_FOV_MIN, geometry::PANORAMA_FOV_MAX);
+        let value = format!("{:.0}°", s.panorama_fov);
+        row(ui, "Height", &value, |ui| {
+            slider(ui, "Height", &mut s.panorama_fov, geometry::PANORAMA_FOV_MIN, geometry::PANORAMA_FOV_MAX);
         });
         s.panorama_fov = s.panorama_fov.round();
-        ui.weak(format!("Look Up or Down: {:.0}°", s.panorama_tilt));
-        ends(ui, "Down", "Up", |ui| {
+        let value = format!("{:.0}°", s.panorama_tilt);
+        row(ui, "Look Up", &value, |ui| {
             let limit = geometry::PANORAMA_TILT_LIMIT;
-            resettable_slider(ui, "Look Up or Down", &mut s.panorama_tilt, -limit, limit, 0.0);
+            resettable_slider(ui, "Look Up", &mut s.panorama_tilt, -limit, limit, 0.0);
         });
-        if let (Some(loaded), Some(texture)) = (&self.loaded, &self.panorama.texture) {
-            // The exact width depends on how much black gets cropped.
-            let height = panorama::full_height(loaded.photo.size.0, s.panorama_fov, self.renderer.max_size());
-            let width = height as f32 * texture.aspect_ratio();
-            ui.small(format!("Export size: about {width:.0} x {height}px"));
+    }
+
+    /// Size of the picture to save, if known.
+    fn export_size(&self) -> Option<String> {
+        let (loaded, limit) = (self.loaded.as_ref()?, self.renderer.max_size());
+        if self.settings.mode == Mode::VirtualCamera {
+            let (w, h) = geometry::full_resolution(self.settings.camera_aspect(), loaded.photo.size, limit);
+            return Some(format!("Exports at {w} x {h}"));
+        }
+        // The exact width depends on how much black gets cropped.
+        let height = panorama::full_height(loaded.photo.size.0, self.settings.panorama_fov, limit);
+        let width = height as f32 * self.panorama.texture.as_ref()?.aspect_ratio();
+        Some(format!("Exports at about {width:.0} x {height}"))
+    }
+
+    /// The photo and the picture side by side, or whatever replaces them.
+    fn workspace(&mut self, ui: &mut Ui) {
+        let area = ui.available_rect_before_wrap();
+        if self.loaded.is_none() {
+            self.drop_area(ui, area);
+        } else if area.is_positive() {
+            let (header, below) = area.split_top_bottom_at_y(area.top() + 48.0);
+            let below = below.with_max_y(below.bottom() - MARGIN);
+            if self.editing_circle {
+                let header = header.shrink2(vec2(MARGIN, 0.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(header), |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.label(RichText::new("Adjust Circle").strong());
+                        ui.weak("Drag inside to move, drag the edge to resize");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Finish").clicked() {
+                                self.editing_circle = false;
+                            }
+                        });
+                    });
+                });
+                self.circle_editor(ui, below);
+            } else {
+                let ((left, right), (photo, picture)) = (self.sides(header), self.sides(below));
+                let picture = if self.larger { below.shrink2(vec2(MARGIN, 0.0)) } else { picture };
+                self.headers(ui, left, right);
+                match self.settings.mode {
+                    Mode::VirtualCamera => self.camera_result(ui, picture),
+                    Mode::Panorama => self.panorama_result(ui, picture),
+                }
+                // After the picture, whose dragging moves the frame.
+                if !self.larger {
+                    self.photo_view(ui, photo);
+                }
+            }
+            if ui.input(|i| !i.raw.hovered_files.is_empty()) {
+                let stroke = Stroke::new(3.0, DROP_BLUE);
+                ui.painter().rect_stroke(area, CornerRadius::ZERO, stroke, egui::StrokeKind::Inside);
+            }
+        }
+        self.progress(ui, area);
+    }
+
+    fn headers(&mut self, ui: &mut Ui, left: Rect, right: Rect) {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+            ui.horizontal_centered(|ui| {
+                let title = if self.larger { "Larger View" } else { "Photo" };
+                ui.add(egui::Label::new(RichText::new(title).strong()));
+                ui.add(egui::Label::new(RichText::new(match self.settings.mode {
+                    _ if self.larger => "Press Space to see the photo again",
+                    Mode::VirtualCamera => "Drag the frame, or click to aim",
+                    Mode::Panorama => "The lines show what is unrolled",
+                }).weak()).truncate());
+            });
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+            ui.horizontal_centered(|ui| {
+                for (mode, label) in
+                    [(Mode::VirtualCamera, "Virtual Camera"), (Mode::Panorama, "Panorama")]
+                {
+                    ui.selectable_value(&mut self.settings.mode, mode, label);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let larger = egui::Button::new("Larger").selected(self.larger);
+                    if ui.add(larger).on_hover_text("Shows only the picture (Space)").clicked() {
+                        self.larger = !self.larger;
+                    }
+                    ui.checkbox(&mut self.grid, "Grid");
+                    if let Some(size) = self.export_size() {
+                        ui.add(egui::Label::new(RichText::new(size).weak()).truncate());
+                    }
+                });
+            });
+        });
+    }
+
+    /// Shown until there is a photo.
+    fn drop_area(&mut self, ui: &mut Ui, area: Rect) {
+        let radius = (area.size().min_elem() * 0.36).max(1.0);
+        let circle = Rect::from_center_size(area.center(), Vec2::splat(radius * 2.0));
+        let response = ui.interact(circle, ui.scope_id().with("drop"), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Open a photo"));
+        let dropping = ui.input(|i| !i.raw.hovered_files.is_empty());
+        let weak = ui.visuals().weak_text_color();
+        let line = if dropping || response.hovered() { DROP_BLUE } else { weak };
+        let points: Vec<Pos2> = (0..=180)
+            .map(|i| area.center() + Vec2::angled(i as f32 / 180.0 * std::f32::consts::TAU) * radius)
+            .collect();
+        let painter = ui.painter();
+        painter.circle_filled(area.center(), radius, Color32::from_gray(if dropping { 30 } else { 16 }));
+        painter.add(egui::Shape::dashed_line(&points, Stroke::new(1.5, line), 7.0, 6.0));
+        for (y, text, size, colour) in [
+            (-16.0, "Drop a round fisheye photo here", 20.0, Color32::WHITE),
+            (12.0, "or click to choose one", 15.0, weak),
+            (44.0, import::FORMATS, 12.0, weak),
+        ] {
+            painter.text(area.center() + vec2(0.0, y), Align2::CENTER_CENTER, text, FontId::proportional(size), colour);
+        }
+        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !self.loading {
+            self.ask_for_photo();
         }
     }
 
-    /// Drop area showing the photo and its circle.
-    fn photo_view(&mut self, ui: &mut Ui) {
-        let height = if self.loaded.is_some() { PHOTO_HEIGHT } else { EMPTY_PHOTO_HEIGHT };
-        let sense = if self.loaded.is_some() { Sense::click() } else { Sense::hover() };
-        let (outer, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Photo"));
-        let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
-        let painter = ui.painter().with_clip_rect(outer);
-        let (fill, line) = if hovering {
-            (Color32::from_rgba_unmultiplied(0, 122, 255, 30), Color32::from_rgb(0, 122, 255))
-        } else {
-            (ui.visuals().extreme_bg_color, ui.visuals().weak_text_color())
-        };
-        painter.rect_filled(outer, CornerRadius::same(8), fill);
-        let edge = outer.shrink(1.0);
-        painter.add(egui::Shape::dashed_line(
-            &[edge.left_top(), edge.right_top(), edge.right_bottom(), edge.left_bottom(), edge.left_top()],
-            Stroke::new(1.5, line),
-            5.0,
-            5.0,
-        ));
+    /// The round photo with the captured area outlined. Dragging it aims.
+    fn photo_view(&mut self, ui: &mut Ui, area: Rect) {
+        let rect = fit_rect(area, 1.0);
+        let radius = rect.width() / 2.0;
+        let camera = self.settings.mode == Mode::VirtualCamera;
+        let sense = if camera { Sense::click_and_drag() } else { Sense::hover() };
+        let response = ui.interact(rect, ui.scope_id().with("photo"), sense);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Round photo"));
+        if camera {
+            self.aim_on_photo(&response, rect);
+            self.zoom_camera(ui, &response);
+            drag_cursor(&response);
+        }
 
-        let Some(loaded) = &self.loaded else {
-            let text = ui.visuals().weak_text_color();
-            let center = outer.center();
-            painter.text(center - vec2(0.0, 10.0), Align2::CENTER_CENTER, "Drag & Drop Fisheye Image", FontId::proportional(17.0), text);
-            painter.text(center + vec2(0.0, 14.0), Align2::CENTER_CENTER, import::FORMATS, FontId::proportional(12.0), text);
-            return;
+        let Some(loaded) = &self.loaded else { return };
+        let (size, circle) = (loaded.photo.size, self.settings.circle_for(loaded.photo.size));
+        let painter = ui.painter().with_clip_rect(rect.expand(2.0));
+        painter.circle_filled(rect.center(), radius, Color32::from_gray(16));
+        painter.add(round_photo(&loaded.thumbnail, size, circle, self.settings.image_rotation, rect));
+        painter.circle_stroke(rect.center(), radius, Stroke::new(1.5, Color32::from_gray(70)));
+        let on_screen = |direction: Vec3| {
+            rect.center() + Vec2::from(self.settings.place(direction)) * (radius - 1.0)
         };
-        let rect = fit_rect(outer.shrink(4.0), loaded.thumbnail.aspect_ratio());
-        paint_image(&painter, &loaded.thumbnail, rect);
-        paint_circle(&painter, rect, loaded.photo.size, self.settings.circle_for(loaded.photo.size), 2.0);
-        if response.on_hover_text("Click to adjust the circle").clicked() {
-            self.editing_circle = !self.editing_circle;
+        let outline = |settings: &Settings, stroke: Stroke| {
+            for line in captured_outline(settings) {
+                painter.line(line.iter().map(|&p| on_screen(p)).collect(), stroke);
+            }
+        };
+        let number = |i: usize, settings: &Settings, colour: Color32| {
+            if settings.mode == Mode::VirtualCamera {
+                let middle = on_screen(settings.camera_view().dome_point_at([0.0; 2]));
+                painter.circle_filled(middle, 10.0, Color32::from_gray(25));
+                painter.text(middle, Align2::CENTER_CENTER, i + 1, FontId::proportional(13.0), colour);
+            }
+        };
+        // The other pictures, then the one shown on top.
+        for (i, other) in self.pictures.iter().enumerate().filter(|(i, _)| *i != self.current) {
+            let settings = other.settings.with_photo_of(&self.settings);
+            outline(&settings, Stroke::new(1.5, Color32::from_white_alpha(150)));
+            number(i, &settings, Color32::WHITE);
+        }
+        outline(&self.settings, Stroke::new(2.5, RED));
+        if self.pictures.len() > 1 {
+            number(self.current, &self.settings, RED);
         }
     }
 
-    /// The photo on the hemisphere, with the area being captured outlined.
-    fn hemisphere_view(&mut self, ui: &mut Ui) {
-        let camera_mode = self.settings.mode == Mode::VirtualCamera;
-        let sense = if camera_mode && self.loaded.is_some() { Sense::drag() } else { Sense::hover() };
+    /// The pictures made from this photo, to choose from.
+    fn picture_strip(&mut self, ui: &mut Ui) {
+        self.sync();
+        let mut chosen = None;
+        ui.horizontal_centered(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let ready = self.exporting.is_none() && !self.loading;
+                if ui.add_enabled(ready, egui::Button::new("Export All")).clicked() {
+                    self.export_dialog = true;
+                    self.choices.all = true;
+                }
+                if ui.button("Remove").on_hover_text("Remove the picture shown").clicked() {
+                    self.remove_picture();
+                }
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    egui::ScrollArea::horizontal().show(ui, |ui| {
+                        for (i, picture) in self.pictures.clone().into_iter().enumerate() {
+                            if self.small_picture(ui, i, &picture).clicked() {
+                                chosen = Some(i);
+                            }
+                        }
+                    });
+                });
+            });
+        });
+        if let Some(i) = chosen {
+            self.show_picture(i);
+        }
+    }
+
+    fn small_picture(&mut self, ui: &mut Ui, i: usize, picture: &Picture) -> egui::Response {
+        let settings = picture.settings;
+        let old = self.small.get(&picture.id).and_then(|p| p.texture.as_ref()).map(|t| t.aspect_ratio());
+        let aspect = match settings.mode {
+            Mode::VirtualCamera => settings.camera_aspect(),
+            Mode::Panorama => old.unwrap_or(4.0),
+        };
         let (rect, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), HEMISPHERE_HEIGHT), sense);
-        if camera_mode {
-            self.drag_dome(&response, rect, &self.settings.hemisphere_view(), false);
-        }
-        let view = self.settings.hemisphere_view();
-        let painter = ui.painter().with_clip_rect(rect);
-        painter.rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
-
-        let Some(loaded) = &self.loaded else {
-            paint_wireframe(&painter, rect, &view);
-            return;
-        };
+            ui.allocate_exact_size(vec2(SMALL_HEIGHT * aspect.min(4.0), SMALL_HEIGHT), Sense::click());
+        let name = format!("Picture {}", i + 1);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
         let size = pixels(ui, rect.size());
-        let key = PreviewKey { settings: self.settings, distortion: None, size };
-        if self.hemisphere.key != Some(key) {
-            match self.settings.render_hemisphere(&self.renderer, &loaded.photo, size) {
-                Ok(image) => self.hemisphere.set(&self.ctx, key, &image),
+        let key = PreviewKey { settings, distortion: picture.distortion, size };
+        // Panoramas take longer, so they wait for the end of a drag.
+        let ready = settings.mode == Mode::VirtualCamera || !ui.input(|i| i.pointer.any_down());
+        let preview = self.small.entry(picture.id).or_default();
+        // The size of a panorama's preview follows from the preview itself.
+        let current = preview.key.is_some_and(|old| {
+            old == PreviewKey { size: if settings.mode == Mode::Panorama { old.size } else { size }, ..key }
+        });
+        if let (false, true, Some(loaded)) = (current, ready, &self.loaded) {
+            let image = match settings.mode {
+                Mode::VirtualCamera => settings.render_camera(&self.renderer, &loaded.photo, size).map(|image| {
+                    match picture.distortion {
+                        Some(d) if settings.corrects() => correction::apply(&image, d, settings.strength),
+                        _ => image,
+                    }
+                }),
+                Mode::Panorama => {
+                    let height = panorama::preview_height(settings.panorama_fov, size.1 as f32 * 4.0, size.1 as f32);
+                    settings.render_panorama(&self.renderer, &loaded.photo, height)
+                }
+            };
+            match image {
+                Ok(image) => preview.set(&self.ctx, key, &image),
                 Err(error) => {
-                    self.hemisphere.key = Some(key);
+                    preview.key = Some(key);
                     self.notice = Some(Err(error));
                 }
             }
         }
-        if let Some(texture) = &self.hemisphere.texture {
-            paint_image(&painter, texture, rect);
+        let preview = &self.small[&picture.id];
+        if let Some(texture) = &preview.texture {
+            paint_image(ui.painter(), texture, fit_rect(rect, texture.aspect_ratio()));
         }
-        for line in captured_outline(&self.settings) {
-            // Parts of the outline can be behind this view's camera.
-            let points: Vec<Option<Pos2>> = line
-                .iter()
-                .map(|&p| Some(to_screen(rect, view.project_dome_point(p)?)))
-                .collect();
-            for visible in points.split(Option::is_none).filter(|part| part.len() > 1) {
-                painter.line(visible.iter().copied().flatten().collect(), Stroke::new(2.0, RED));
+        let (stroke, colour) = if i == self.current {
+            (Stroke::new(2.5, RED), RED)
+        } else if response.hovered() {
+            (Stroke::new(1.5, Color32::WHITE), Color32::WHITE)
+        } else {
+            (Stroke::new(1.0, Color32::from_gray(90)), Color32::WHITE)
+        };
+        ui.painter().rect_stroke(rect, CornerRadius::ZERO, stroke, egui::StrokeKind::Inside);
+        let corner = rect.left_top() + Vec2::splat(12.0);
+        ui.painter().circle_filled(corner, 8.0, Color32::from_black_alpha(170));
+        ui.painter().text(corner, Align2::CENTER_CENTER, i + 1, FontId::proportional(12.0), colour);
+        response
+    }
+
+    /// Dragging from inside the frame moves it along; pressing elsewhere first
+    /// brings it under the pointer.
+    fn aim_on_photo(&mut self, response: &egui::Response, rect: Rect) {
+        let radius = rect.width() / 2.0;
+        let place = |p: Pos2| (p - rect.center()) / radius;
+        if response.is_pointer_button_down_on() && self.frame_offset.is_none()
+            && let Some(pressed) = self.ctx.input(|i| i.pointer.press_origin())
+        {
+            let (view, place) = (self.settings.camera_view(), place(pressed));
+            let inside = view.project_dome_point(self.settings.direction(place.into())).is_some_and(|[x, y]| {
+                x.abs() < self.settings.camera_aspect() && y.abs() < 1.0
+            });
+            let middle = Vec2::from(self.settings.place(view.dome_point_at([0.0; 2])));
+            self.frame_offset = Some(if inside { middle - place } else { Vec2::ZERO });
+            if !inside {
+                self.settings.look_at(self.settings.direction(place.into()));
             }
+        }
+        if response.dragged()
+            && let (Some(offset), Some(pointer)) = (self.frame_offset, response.interact_pointer_pos())
+        {
+            self.settings.look_at(self.settings.direction((place(pointer) + offset).into()));
+        }
+        if !response.is_pointer_button_down_on() {
+            self.frame_offset = None;
         }
     }
 
     /// Turns the camera so the point under the pointer when the drag started
-    /// stays under it. `in_picture` tells the picture from the hemisphere view.
-    fn drag_dome(&mut self, response: &egui::Response, rect: Rect, view: &View, in_picture: bool) {
+    /// stays under it.
+    fn drag_picture(&mut self, response: &egui::Response, rect: Rect) {
+        let view = self.settings.camera_view();
         if response.drag_started() {
             let start = self.ctx.input(|i| i.pointer.press_origin());
             self.grabbed = start.map(|p| view.dome_point_at(from_screen(rect, p)));
@@ -824,70 +1306,39 @@ impl App {
         if response.dragged()
             && let (Some(point), Some(pointer)) = (self.grabbed, response.interact_pointer_pos())
         {
-            let (s, pointer) = (&mut self.settings, from_screen(rect, pointer));
-            if !s.slides() {
-                s.rotation = view.aim(s.rotation, point, pointer);
-            } else if in_picture {
-                s.edge = s.edge.follow(view, point, pointer, s.edge_half());
-            } else {
-                let t = (s.camera_view().fov.to_radians() / 2.0).tan();
-                s.edge = s.edge.nudge(point, view.dome_point_at(pointer), s.edge_half(), t);
-            }
+            self.settings.bring(&view, point, from_screen(rect, pointer));
         }
         if response.drag_stopped() {
             self.grabbed = None;
         }
     }
 
-    /// Right side: the resulting picture, or the photo while adjusting the circle.
-    fn result(&mut self, ui: &mut Ui) {
-        let title = match self.settings.mode {
-            _ if self.editing_circle => "Adjust Circle",
-            Mode::VirtualCamera => "Virtual Camera View",
-            Mode::Panorama => "Panorama Preview",
-        };
-        egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(12).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title).strong());
-                if self.loaded.is_none() {
-                    return;
-                }
-                ui.weak(match self.settings.mode {
-                    _ if self.editing_circle => "Drag inside to move, drag the edge to resize",
-                    Mode::VirtualCamera if self.settings.slides() => {
-                        "Drag to slide along the edge, scroll to zoom"
-                    }
-                    Mode::VirtualCamera => "Drag to aim, scroll to zoom",
-                    Mode::Panorama => "Drag up or down to aim, scroll to zoom",
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.editing_circle {
-                        if ui.button("Finish").clicked() {
-                            self.editing_circle = false;
-                        }
-                    } else {
-                        ui.checkbox(&mut self.grid, "Grid");
-                    }
-                });
-            });
-        });
-        let area = ui.available_rect_before_wrap();
-        if self.loaded.is_some() && area.is_positive() {
-            match self.settings.mode {
-                _ if self.editing_circle => self.circle_editor(ui, area),
-                Mode::VirtualCamera => self.camera_result(ui, area),
-                Mode::Panorama => self.panorama_result(ui, area),
-            }
+    /// Scrolling up zooms in.
+    fn zoom_camera(&mut self, ui: &Ui, response: &egui::Response) {
+        self.settings.focal_length = (self.settings.focal_length * zoom(ui, response))
+            .clamp(geometry::FOCAL_MIN, geometry::FOCAL_MAX);
+    }
+
+    fn correct_when_ready(&mut self) {
+        if let (true, None, false, Some(loaded)) =
+            (self.settings.corrects(), self.distortion, self.analyzing, &self.loaded)
+        {
+            self.analyzing = true;
+            let (id, picture, settings) = (self.import_id, self.pictures[self.current].id, self.settings);
+            let (renderer, photo) = (self.renderer.clone(), loaded.photo.clone());
+            self.in_background(move || Message::Analyzed(id, picture, settings.analyze(&renderer, &photo)));
         }
-        self.progress(ui, area);
     }
 
     fn progress(&mut self, ui: &mut Ui, area: Rect) {
         let message = if self.loading {
             "Loading Image...".to_owned()
-        } else if self.exporting {
-            "Exporting at Full Resolution...".to_owned()
+        } else if let Some((picture, count)) = self.exporting {
+            if count > 1 {
+                format!("Exporting {picture} of {count} at Full Resolution...")
+            } else {
+                "Exporting at Full Resolution...".to_owned()
+            }
         } else {
             return;
         };
@@ -928,6 +1379,7 @@ impl App {
         };
 
         let response = ui.interact(area, ui.scope_id().with("circle"), Sense::drag());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Circle editor"));
         if response.drag_started() {
             self.circle_drag = ui.input(|i| i.pointer.press_origin()).and_then(grab);
         }
@@ -964,13 +1416,13 @@ impl App {
     }
 
     fn camera_result(&mut self, ui: &mut Ui, area: Rect) {
-        let rect = fit_rect(area.shrink(20.0), self.settings.camera_aspect());
+        let rect = fit_rect(area, self.settings.camera_aspect());
         let response = ui.interact(rect, ui.scope_id().with("camera"), Sense::drag());
-        self.drag_dome(&response, rect, &self.settings.camera_view(), true);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Picture"));
+        self.drag_picture(&response, rect);
         drag_cursor(&response);
-        // Scrolling up zooms in.
-        self.settings.focal_length = (self.settings.focal_length * zoom(ui, &response))
-            .clamp(geometry::FOCAL_MIN, geometry::FOCAL_MAX);
+        self.zoom_camera(ui, &response);
+        self.correct_when_ready();
 
         let Some(loaded) = &self.loaded else { return };
         let size = pixels(ui, rect.size());
@@ -996,45 +1448,16 @@ impl App {
             paint_grid(ui.painter(), rect);
         }
 
-        // Straight lines need no correcting.
-        if self.settings.projection == Projection::Straight {
-            return;
-        }
-        let corner = Rect::from_min_size(area.min + Vec2::splat(20.0), vec2(260.0, 90.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(corner), |ui| {
-            egui::Frame::new()
-                .fill(Color32::from_black_alpha(180))
-                .corner_radius(8)
-                .inner_margin(12)
-                .show(ui, |ui| self.correction_controls(ui));
-        });
-    }
-
-    fn correction_controls(&mut self, ui: &mut Ui) {
-        *ui.visuals_mut() = egui::Visuals::dark();
-        ui.visuals_mut().override_text_color = Some(Color32::WHITE);
-        if ui.checkbox(&mut self.settings.correct, "AI Rectilinear Processing").changed() {
-            self.distortion = None;
-        }
-        if !self.settings.correct {
-            return;
-        }
-        if let (None, false, Some(loaded)) = (self.distortion, self.analyzing, &self.loaded) {
-            self.analyzing = true;
-            let (id, settings) = (self.import_id, self.settings);
-            let (renderer, photo) = (self.renderer.clone(), loaded.photo.clone());
-            self.in_background(move || Message::Analyzed(id, settings.analyze(&renderer, &photo)));
-        }
-        let strength = &mut self.settings.strength;
-        ui.small(format!("Correction Strength: {:+.0}%", *strength * 100.0));
-        ui.spacing_mut().slider_width = 200.0;
-        slider(ui, "Correction Strength", strength, correction::STRENGTH_MIN, correction::STRENGTH_MAX);
+        // The same colour as the frame on the photo.
+        let stroke = Stroke::new(2.5, RED);
+        ui.painter().rect_stroke(rect, CornerRadius::ZERO, stroke, egui::StrokeKind::Outside);
     }
 
     fn panorama_result(&mut self, ui: &mut Ui, area: Rect) {
         let aspect = self.panorama.texture.as_ref().map(|t| t.aspect_ratio());
         let rect = aspect.map_or(area, |a| fit_rect(area, a));
         let response = ui.interact(rect, ui.scope_id().with("panorama"), Sense::drag());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Picture"));
         drag_cursor(&response);
         let s = &mut self.settings;
         if response.drag_started() {
@@ -1068,6 +1491,7 @@ impl App {
             mode: Mode::Panorama,
             circle: self.settings.circle,
             lens: self.settings.lens,
+            covers: self.settings.covers,
             image_rotation: self.settings.image_rotation,
             panorama_tilt: self.settings.panorama_tilt,
             panorama_fov: fov,
@@ -1120,8 +1544,15 @@ impl App {
         let mut close = false;
         let response = egui::Modal::new(egui::Id::unique("export")).show(&self.ctx, |ui| {
             ui.set_width(300.0);
-            ui.heading("Export Image");
+            ui.heading("Export");
             ui.add_space(8.0);
+            let count = self.pictures.len();
+            if count > 1 {
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.choices.all, false, format!("Picture {}", self.current + 1));
+                    ui.radio_value(&mut self.choices.all, true, format!("All {count} pictures"));
+                });
+            }
             Self::export_choices(ui, &mut self.choices, has_location);
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -1133,7 +1564,11 @@ impl App {
             self.export_dialog = false;
         }
         let options = self.choices.options();
-        if save && let Some(path) = self.ask_where_to_save(options.format) {
+        if save && self.choices.all && self.pictures.len() > 1 {
+            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                self.export_all(&folder, options);
+            }
+        } else if save && let Some(path) = self.ask_where_to_save(options.format) {
             self.export(path, options);
         }
     }
@@ -1201,10 +1636,6 @@ fn from_screen(rect: Rect, p: Pos2) -> [f32; 2] {
     [v.x, -v.y]
 }
 
-fn to_screen(rect: Rect, [x, y]: [f32; 2]) -> Pos2 {
-    rect.center() + vec2(x, -y) * rect.height() / 2.0
-}
-
 fn drag_cursor(response: &egui::Response) {
     if response.dragged() {
         response.ctx.set_cursor_icon(CursorIcon::Grabbing);
@@ -1221,31 +1652,70 @@ fn zoom(ui: &Ui, response: &egui::Response) -> f32 {
     ui.input(|i| i.zoom_delta() * (i.smooth_scroll_delta().y * 0.003).exp())
 }
 
-/// Two side by side options, one of them chosen.
-fn choice<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: [(T, &str); 2]) {
-    ui.columns(2, |columns| {
-        for (ui, (option, label)) in columns.iter_mut().zip(options) {
-            ui.vertical_centered_justified(|ui| ui.selectable_value(value, option, label));
+/// A label, something filling the middle, and its value.
+fn row(ui: &mut Ui, label: &str, value: &str, middle: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        let height = ui.spacing().interact_size.y;
+        let cell = |ui: &mut Ui, width: f32, text: &str, layout: egui::Layout| {
+            ui.allocate_ui_with_layout(vec2(width, height), layout, |ui| {
+                ui.set_width(width);
+                ui.weak(text);
+            });
+        };
+        let (left, right) = (egui::Layout::left_to_right(egui::Align::Center), egui::Layout::right_to_left(egui::Align::Center));
+        cell(ui, LABEL_WIDTH, label, left);
+        if !value.is_empty() {
+            let space = VALUE_WIDTH + ui.spacing().item_spacing.x;
+            ui.spacing_mut().slider_width = (ui.available_width() - space).max(40.0);
+        } else {
+            ui.spacing_mut().slider_width = ui.available_width().max(40.0);
+        }
+        middle(ui);
+        if !value.is_empty() {
+            cell(ui, VALUE_WIDTH, value, right);
         }
     });
 }
 
-/// Something between two short labels.
-fn ends(ui: &mut Ui, left: &str, right: &str, middle: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.label(left);
-        middle(ui);
-        ui.label(right);
-    });
-}
-
 /// A slider that goes back to `reset` on a double-click.
-fn resettable_slider(ui: &mut Ui, name: &str, value: &mut f32, min: f32, max: f32, reset: f32) {
+fn resettable_slider(ui: &mut Ui, name: &str, value: &mut f32, min: f32, max: f32, reset: f32) -> egui::Response {
     let response = slider(ui, name, value, min, max).on_hover_text("Double-click to reset");
     let id = response.id.with("reset");
     if ui.interact(response.rect, id, Sense::click()).double_clicked() {
         *value = reset;
     }
+    response
+}
+
+/// The round part of the photo, turned, filling `rect`.
+fn round_photo(
+    texture: &TextureHandle,
+    size: (u32, u32),
+    circle: Circle,
+    rotation: f32,
+    rect: Rect,
+) -> egui::Mesh {
+    const STEPS: u32 = 180;
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    let (s, c) = rotation.to_radians().sin_cos();
+    let mut add = |place: Vec2| {
+        // The same as in the shader.
+        let turned = vec2(c * place.x - s * place.y, s * place.x + c * place.y);
+        let at = Vec2::from(circle.center) + turned * circle.radius;
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: rect.center() + place * rect.width() / 2.0,
+            uv: pos2(at.x / size.0 as f32, at.y / size.1 as f32),
+            color: Color32::WHITE,
+        });
+    };
+    add(Vec2::ZERO);
+    for i in 0..STEPS {
+        add(Vec2::angled(i as f32 / STEPS as f32 * std::f32::consts::TAU));
+    }
+    for i in 0..STEPS {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % STEPS);
+    }
+    mesh
 }
 
 fn paint_circle(painter: &egui::Painter, rect: Rect, size: (u32, u32), circle: Circle, width: f32) {
@@ -1266,6 +1736,18 @@ fn paint_grid(painter: &egui::Painter, rect: Rect) {
 
 fn slider(ui: &mut Ui, name: &str, value: &mut f32, min: f32, max: f32) -> egui::Response {
     let response = ui.add(egui::Slider::new(value, min..=max).show_value(false));
+    let (enabled, value) = (ui.is_enabled(), *value as f64);
+    response.widget_info(|| egui::WidgetInfo::slider(enabled, value, name));
+    response
+}
+
+/// For values where doubling matters as much at either end.
+fn logarithmic_slider(ui: &mut Ui, name: &str, value: &mut f32, min: f32, max: f32) -> egui::Response {
+    let mut position = (*value / min).ln() / (max / min).ln();
+    let response = ui.add(egui::Slider::new(&mut position, 0.0..=1.0).show_value(false));
+    if response.changed() {
+        *value = (min * (max / min).powf(position)).clamp(min, max);
+    }
     let (enabled, value) = (ui.is_enabled(), *value as f64);
     response.widget_info(|| egui::WidgetInfo::slider(enabled, value, name));
     response
@@ -1298,22 +1780,4 @@ fn fit_rect(area: Rect, aspect: f32) -> Rect {
 fn paint_image(painter: &egui::Painter, texture: &TextureHandle, rect: Rect) {
     let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     painter.image(texture.id(), rect, whole, Color32::WHITE);
-}
-
-fn paint_wireframe(painter: &egui::Painter, rect: Rect, view: &View) {
-    const STEPS: usize = 24;
-    let stroke = Stroke::new(1.0, Color32::from_gray(110));
-    let turn = std::f32::consts::TAU / STEPS as f32;
-    let at = |ring: usize, spoke: usize| {
-        let [x, y] = view.project_dome_point(geometry::dome_point(ring as f32 * turn / 4.0, spoke as f32 * turn))?;
-        Some(rect.center() + vec2(x, -y) * rect.height() / 2.0)
-    };
-    for ring in 0..STEPS {
-        for spoke in 0..STEPS {
-            let Some(here) = at(ring, spoke) else { continue };
-            for next in [at(ring + 1, spoke), at(ring, spoke + 1)].into_iter().flatten() {
-                painter.line_segment([here, next], stroke);
-            }
-        }
-    }
 }

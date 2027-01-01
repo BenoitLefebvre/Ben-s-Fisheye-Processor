@@ -9,7 +9,7 @@ app for Mac, Windows and Linux, written in Rust.
 
 *Photo: [NASA/Joel Kowsky](https://commons.wikimedia.org/wiki/File:Artemis_II_Rollout_(NHQ202601170035).jpg), public domain.*
 
-Open a round 180° fisheye photo, aim a virtual camera anywhere in it, and export a
+Open a round fisheye photo, aim a virtual camera anywhere in it, and export a
 straightened ("defished") picture. It is made for circular fisheye lenses, such as the
 Sigma 8mm f/3.5 on a full-frame camera, and works with any photo that shows the whole
 round image.
@@ -61,18 +61,34 @@ Linux (`.github/workflows/build.yml`).
 
 ## Features
 
-- **Virtual camera.** Drag the picture to aim, scroll or pinch to zoom, and level
-  the horizon with the slider and the grid. *Natural* keeps shapes natural and
-  bends straight lines; *Straight Lines* draws like an ordinary lens. The
-  "AI" correction applies to *Natural* only.
-- **Straight lines at the hemisphere's edge.** With *Straight Lines*, turn on *Keep
-  Lines Upright*: the frame slides along the hemisphere's edge like a shift lens,
-  instead of tilting, and the edge snaps to the border of the picture. It works
-  best if the camera pointed straight up or straight ahead.
-- **Lens type.** Fisheye lenses don't all bend the picture the same way. If lines
-  look bent with *Straight Lines*, try another type: equidistant, equisolid,
-  stereographic or orthographic. The app remembers it.
-- **Panorama.** Drag up or down to aim, scroll to change the field of view.
+- **Side by side.** The round photo is at the left, with a red frame around the part
+  you see at the right. Drag the frame, click anywhere on the photo, or drag the
+  picture itself to aim. Scroll or pinch to zoom.
+- **Larger view.** Press Space to see only the picture, and Space again to go back.
+- **Arrow keys** aim in small steps, or bigger ones with Shift.
+- **Several pictures from one photo.** *Add Picture* starts another view. Click the small
+  pictures to switch between them, and save them together with *Export All*.
+- **Keep Level** keeps the picture upright wherever you aim. The app finds which way is
+  up from the vertical lines in the photo, even if the camera was tilted by up to 35°.
+  Say whether the camera pointed ahead, up or down. Without vertical lines, it
+  assumes the camera was held straight.
+- **Straight lines** from the start, like an ordinary lens. *Natural*, under *Advanced*,
+  keeps shapes natural and bends straight lines instead; the "AI" correction applies
+  to *Natural* only.
+- **Zoom** shows the focal length that would give the same view on a full-frame camera.
+- **Advanced** opens the settings needed less often: the circle, the lens, turning the
+  photo, tilting the picture and the ones below.
+- **Straight lines at the photo's edge.** Turn on *Keep Lines Upright*: the frame
+  slides along the edge like a shift lens, instead of tilting, and the edge snaps to
+  the border of the picture. It works best if the camera pointed straight up or
+  straight ahead.
+- **Lens type.** Fisheye lenses don't all bend the picture the same way. The app knows
+  a few from the name stored in the photo, such as the Canon and Nikon 8-15mm. For
+  others, if lines look bent, try another type: equidistant, equisolid, stereographic
+  or orthographic. The app remembers your choice for each lens.
+- **Lenses wider than 180°.** Set what your lens sees from edge to edge, up to 280°, with
+  *Lens Covers*.
+- **Panorama.** Drag the panorama up or down to aim, scroll to change how much it shows.
 - **Circle.** Found automatically when the photo has a dark surround. *Adjust
   Circle* lets you move and resize it on a large view of the photo.
 - **Undo and redo** with Cmd+Z and Shift+Cmd+Z (Ctrl on Windows and Linux). A whole drag is one step.
@@ -95,16 +111,17 @@ Linux (`.github/workflows/build.yml`).
 | `src/panorama.rs` | Sweeping, blending and cropping panoramas |
 | `src/correction.rs` | "AI Rectilinear Processing", using Apple's Vision on a Mac |
 | `src/detect.rs` | Finding the fisheye circle |
+| `src/level.rs` | Finding which way is up |
 | `src/import.rs`, `src/export.rs`, `src/metadata.rs` | Reading and writing photos and their details |
 | `src/settings.rs` | What the user can set, the resulting picture, undo |
-| `src/preferences.rs` | Remembering the lens type and the choice about updates |
+| `src/preferences.rs` | Remembering the type of each lens and the choice about updates |
 | `src/updates.rs` | Finding the newest version |
 | `src/title_bar.rs` | Merging the app's bar with the window's title bar on a Mac |
 | `src/turns.rs` | Avoiding a Windows crash on computers without a graphics card |
 | `src/app.rs` | The interface |
 
 `tests/straight_edges.rs` compares pictures of a known scene with what an ideal
-camera would see. `tests/matches_swift_app.rs` compares the output with reference images made by
+camera would see, and checks that the app finds which way is up. `tests/matches_swift_app.rs` compares the output with reference images made by
 running the Swift app's own rendering code.
 
 ## License
