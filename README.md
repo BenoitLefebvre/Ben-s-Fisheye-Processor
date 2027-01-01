@@ -3,10 +3,12 @@
 An app for Mac, Windows and Linux, written in Rust, that turns fisheye photos into virtual camera
 pictures and panoramas.
 
+### [⬇ Download the app for Mac, Windows or Linux](https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor/releases/latest)
+
 ## Download
 
-Get the file for your computer from the
-[latest release](https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor/releases/latest).
+Open the [latest release](https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor/releases/latest)
+and, under *Assets*, click the file for your computer:
 
 **Mac** with Apple silicon (M1 or later): the `arm64.zip` file. The app is not
 notarised by Apple yet, so macOS blocks it the first time:
