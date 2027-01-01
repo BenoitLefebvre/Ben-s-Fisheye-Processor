@@ -10,6 +10,14 @@ pub enum Format {
     Png,
 }
 
+/// How to save a picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Options {
+    pub format: Format,
+    /// Keep where the photo was taken.
+    pub location: bool,
+}
+
 impl Format {
     pub fn extension(self) -> &'static str {
         match self {

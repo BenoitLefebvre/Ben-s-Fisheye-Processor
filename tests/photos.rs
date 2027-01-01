@@ -1,14 +1,12 @@
 //! Real-world photos: every format, rotation tags, and large files.
 
-use fisheye_processor::batch::{self, Batch, Options};
-use fisheye_processor::geometry::{Circle, Projection};
+use fisheye_processor::geometry::Projection;
 use fisheye_processor::metadata::Metadata;
 use fisheye_processor::render::Renderer;
 use fisheye_processor::settings::{Mode, Settings};
 use fisheye_processor::{export, import};
 use image::{Rgba, RgbaImage};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 fn folder(name: &str) -> PathBuf {
@@ -170,42 +168,4 @@ fn details_are_kept_and_location_is_optional() {
     let png = folder.join("plain.png");
     export::save(&image, export::Format::Png, None, &png).unwrap();
     assert!(Metadata::read(&png).to_exif(true).is_none());
-}
-
-#[test]
-fn folder_export() {
-    let from = folder("batch/from");
-    let to = folder("batch/to");
-    for old in std::fs::read_dir(&to).unwrap() {
-        std::fs::remove_file(old.unwrap().path()).unwrap();
-    }
-    photo_with_details(&from.join("a.jpg"), (400, 300));
-    photo_with_details(&from.join("b.jpg"), (300, 400));
-    std::fs::write(from.join("broken.jpg"), "not a photo").unwrap();
-    std::fs::write(from.join("notes.txt"), "ignored").unwrap();
-    std::fs::write(from.join(".hidden.jpg"), "ignored").unwrap();
-    std::fs::write(to.join("a_extract.jpg"), "already here").unwrap();
-
-    let photos = batch::photos_in(&from).unwrap();
-    assert_eq!(photos.len(), 3);
-    let batch = Batch {
-        settings: Settings::default(),
-        reference: ((400, 300), Circle::for_image(400, 300)),
-        distortion: None,
-        options: Options { format: export::Format::Jpeg(90), location: false },
-        photos,
-        destination: to.clone(),
-    };
-    let renderer = Renderer::new().unwrap();
-    let report = batch.run(&renderer, &AtomicBool::new(false), |_| {});
-    assert_eq!((report.saved, report.problems.len(), report.cancelled), (2, 1, false));
-    assert!(report.problems[0].contains("broken.jpg"));
-    // Nothing was replaced, and details came along without the location.
-    assert_eq!(std::fs::read_to_string(to.join("a_extract.jpg")).unwrap(), "already here");
-    let tags = tags(&to.join("a_extract 2.jpg"));
-    assert!(tags.contains(&exif::Tag::Model) && !tags.contains(&exif::Tag::GPSLatitude));
-    assert!(to.join("b_extract.jpg").exists());
-
-    let report = batch.run(&renderer, &AtomicBool::new(true), |_| {});
-    assert_eq!((report.saved, report.cancelled), (0, true));
 }

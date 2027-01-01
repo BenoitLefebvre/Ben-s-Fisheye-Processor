@@ -64,9 +64,6 @@ Linux (`.github/workflows/build.yml`).
 - **Circle.** Found automatically when the photo has a dark surround. *Adjust
   Circle* lets you move and resize it on a large view of the photo.
 - **Undo and redo** with Cmd+Z and Shift+Cmd+Z (Ctrl on Windows and Linux). A whole drag is one step.
-- **Export Folder** applies the current settings to every photo in a folder.
-  Photos of the same size as the open one use its circle; others get their own.
-  Existing files are never replaced.
 - **Photo details** such as the date, camera and lens are kept in exports. The
   location is left out unless you ask for it.
 - **Full resolution.** The long side of a virtual camera export matches the
@@ -83,9 +80,9 @@ Linux (`.github/workflows/build.yml`).
 | `src/correction.rs` | "AI Rectilinear Processing", using Apple's Vision on a Mac |
 | `src/detect.rs` | Finding the fisheye circle |
 | `src/import.rs`, `src/export.rs`, `src/metadata.rs` | Reading and writing photos and their details |
-| `src/batch.rs` | Exporting a whole folder |
 | `src/settings.rs` | What the user can set, the resulting picture, undo |
 | `src/preferences.rs` | Remembering the lens type |
+| `src/title_bar.rs` | Merging the app's bar with the window's title bar on a Mac |
 | `src/turns.rs` | Avoiding a Windows crash on computers without a graphics card |
 | `src/app.rs` | The interface |
 

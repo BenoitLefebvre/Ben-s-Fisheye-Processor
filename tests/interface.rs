@@ -3,11 +3,10 @@
 
 use eframe::egui::{self, Vec2, vec2};
 use egui_kittest::{Harness, kittest::Queryable as _};
-use fisheye_processor::app::App;
-use fisheye_processor::batch::Options;
+use fisheye_processor::app::{App, MIN_SIZE};
 use fisheye_processor::geometry::{EdgeAim, Lens, Projection, Side};
 use fisheye_processor::settings::Mode;
-use fisheye_processor::{export::Format, import};
+use fisheye_processor::{export::{Format, Options}, import};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -82,6 +81,43 @@ fn stays_dark_on_a_light_computer() {
     ui.input_mut().system_theme = Some(egui::Theme::Light);
     ui.run_steps(3);
     assert_eq!(ui.ctx.theme(), egui::Theme::Dark);
+}
+
+#[test]
+fn the_bar_replaces_the_mac_title_bar() {
+    let mut ui = Harness::builder().with_size(MIN_SIZE).wgpu().build_ui_state(
+        |ui, app: &mut Option<App>| app.get_or_insert_with(|| App::new(ui.ctx()).unwrap()).show(ui),
+        None,
+    );
+    ui.run_steps(2);
+    let before = ui.get_by_label("App icon").rect().left();
+    app(&mut ui).window_buttons = Some(80.0);
+    ui.run_steps(2);
+    assert!(before < 80.0 && ui.get_by_label("App icon").rect().left() > 85.0);
+    // Everything still fits in the smallest window.
+    let name = ui.get_by_label("Ben's Fisheye Processor").rect();
+    let import = ui.get_by_label("Import Image").rect();
+    assert!(name.right() < import.left(), "{name} {import}");
+    let version = ui.get_by_label(concat!("v", env!("CARGO_PKG_VERSION"))).rect();
+    assert!(version.left() > ui.get_by_label("Export Image").rect().right());
+    screenshot(&mut ui, "19-mac-title-bar");
+
+    let moves = |ui: &Ui| {
+        let commands = &ui.output().viewport_output[&egui::ViewportId::ROOT].commands;
+        commands.contains(&egui::ViewportCommand::StartDrag)
+    };
+    let mut drag_from = |from: egui::Pos2| {
+        ui.drag_at(from);
+        ui.step();
+        ui.hover_at(from + vec2(30.0, 0.0));
+        ui.step();
+        let moved = moves(&ui);
+        ui.drop_at(from + vec2(30.0, 0.0));
+        ui.run_steps(2);
+        moved
+    };
+    assert!(drag_from(egui::pos2(200.0, 26.0)), "the name moves the window");
+    assert!(!drag_from(import.center()), "a button does not");
 }
 
 /// Middle of the picture on the right.
@@ -237,7 +273,7 @@ fn undo_and_redo() {
     ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     ui.run_steps(2);
     assert_eq!(app(&mut ui).settings, aimed);
-    ui.get_by_label("Undo").click();
+    ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     ui.run_steps(2);
     assert_eq!(app(&mut ui).settings, original);
     ui.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
@@ -268,26 +304,6 @@ fn circle_editor() {
     assert_eq!(app(&mut ui).settings.circle, Some(found));
     ui.get_by_label("Finish").click();
     settle(&mut ui);
-}
-
-#[test]
-fn folder_export() {
-    let to = root().join("target/interface/folder");
-    let _ = std::fs::remove_dir_all(&to);
-    std::fs::create_dir_all(&to).unwrap();
-    let mut ui = start();
-    let photo = root().join("tests/fixtures/source.png");
-    open(&mut ui, &photo);
-    ui.get_by_label("Export Folder").click();
-    ui.run_steps(3);
-    screenshot(&mut ui, "12-folder");
-    ui.get_by_label("Cancel").click();
-    ui.run_steps(3);
-    let options = Options { format: Format::Jpeg(90), location: false };
-    app(&mut ui).export_batch(vec![photo.clone(), photo], to.clone(), options);
-    settle(&mut ui);
-    assert!(matches!(app(&mut ui).notice(), Some(Ok(t)) if t == "Exported 2 of 2 photos."));
-    assert!(to.join("source_extract.jpg").exists() && to.join("source_extract 2.jpg").exists());
 }
 
 #[test]

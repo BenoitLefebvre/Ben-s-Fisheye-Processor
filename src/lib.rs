@@ -4,7 +4,6 @@
 //! about it.
 
 pub mod app;
-pub mod batch;
 pub mod correction;
 pub mod detect;
 pub mod export;
@@ -15,4 +14,6 @@ pub mod panorama;
 pub mod preferences;
 pub mod render;
 pub mod settings;
+#[cfg(target_os = "macos")]
+pub mod title_bar;
 pub mod turns;

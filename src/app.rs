@@ -1,8 +1,7 @@
 //! The interface.
 
-use crate::batch::{self, Batch, Options, Report};
 use crate::correction::{self, Distortion};
-use crate::export::{self, Format};
+use crate::export::{self, Format, Options};
 use crate::geometry::{
     self, AspectRatio, Circle, EdgeAim, Lens, Orientation, Projection, Side, Vec3, View,
 };
@@ -16,13 +15,17 @@ use eframe::egui::{
 };
 use image::RgbaImage;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 pub const TITLE: &str = "Ben's Fisheye Processor";
+const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+/// Smallest window in which the bar's buttons fit.
+pub const MIN_SIZE: Vec2 = vec2(800.0, 650.0);
 const RED: Color32 = Color32::from_rgb(255, 40, 40);
 /// Side of the icon in the top bar.
 const ICON_SIZE: f32 = 32.0;
+/// Height of a Mac title bar with a toolbar.
+const BAR_HEIGHT: f32 = 52.0;
 const EMPTY_PHOTO_HEIGHT: f32 = 300.0;
 const PHOTO_HEIGHT: f32 = 150.0;
 const HEMISPHERE_HEIGHT: f32 = 220.0;
@@ -44,8 +47,6 @@ enum Message {
     Analyzed(u64, Result<Distortion, String>),
     Panorama(u64, PreviewKey, Result<RgbaImage, String>),
     Exported(Result<PathBuf, String>),
-    BatchProgress(usize),
-    BatchDone(Report),
 }
 
 /// What a preview was made from; it is redone only when this changes.
@@ -73,7 +74,7 @@ impl Preview {
     }
 }
 
-/// Choices made in the export windows, kept for next time.
+/// Choices made in the export window, kept for next time.
 struct ExportChoices {
     png: bool,
     quality: u8,
@@ -85,19 +86,6 @@ impl ExportChoices {
         let format = if self.png { Format::Png } else { Format::Jpeg(self.quality) };
         Options { format, location: self.location }
     }
-}
-
-#[derive(Default)]
-struct BatchDialog {
-    photos: Vec<PathBuf>,
-    source: Option<PathBuf>,
-    destination: Option<PathBuf>,
-}
-
-struct BatchJob {
-    done: usize,
-    total: usize,
-    cancel: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Copy)]
@@ -133,13 +121,16 @@ pub struct App {
     circle_drag: Option<CircleDrag>,
     choices: ExportChoices,
     export_dialog: bool,
-    batch_dialog: Option<BatchDialog>,
-    batch: Option<BatchJob>,
     notice: Option<Result<String, String>>,
     /// Where the lens is remembered, and what was last saved there.
     remembered: Option<(PathBuf, Lens)>,
     sender: mpsc::Sender<Message>,
     receiver: mpsc::Receiver<Message>,
+    #[cfg(target_os = "macos")]
+    pub title_bar: Option<crate::title_bar::TitleBar>,
+    /// Width to leave for the window's own buttons, when the bar is also the
+    /// window's title bar.
+    pub window_buttons: Option<f32>,
 }
 
 impl App {
@@ -177,12 +168,13 @@ impl App {
             circle_drag: None,
             choices: ExportChoices { png: false, quality: 90, location: false },
             export_dialog: false,
-            batch_dialog: None,
-            batch: None,
             notice: None,
             remembered: None,
             sender,
             receiver,
+            #[cfg(target_os = "macos")]
+            title_bar: None,
+            window_buttons: None,
         })
     }
 
@@ -211,7 +203,6 @@ impl App {
             || self.exporting
             || self.analyzing
             || self.panorama_job.is_some()
-            || self.batch.is_some()
     }
 
     /// The last thing reported to the user.
@@ -274,32 +265,6 @@ impl App {
         });
     }
 
-    /// Applies the current settings to several photos, in the background.
-    pub fn export_batch(&mut self, photos: Vec<PathBuf>, destination: PathBuf, options: Options) {
-        let Some(loaded) = &self.loaded else { return };
-        let size = loaded.photo.size;
-        let batch = Batch {
-            settings: self.settings,
-            reference: (size, self.settings.circle_for(size)),
-            distortion: self.distortion,
-            options,
-            photos,
-            destination,
-        };
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.notice = None;
-        self.batch =
-            Some(BatchJob { done: 0, total: batch.photos.len(), cancel: cancel.clone() });
-        let (sender, ctx, renderer) =
-            (self.sender.clone(), self.ctx.clone(), self.renderer.clone());
-        self.in_background(move || {
-            Message::BatchDone(batch.run(&renderer, &cancel, |done| {
-                let _ = sender.send(Message::BatchProgress(done));
-                ctx.request_repaint();
-            }))
-        });
-    }
-
     fn receive(&mut self) {
         while let Ok(message) = self.receiver.try_recv() {
             match message {
@@ -353,15 +318,6 @@ impl App {
                     self.exporting = false;
                     self.notice = Some(result.map(|path| format!("Saved to {}", path.display())));
                 }
-                Message::BatchProgress(done) => {
-                    if let Some(batch) = &mut self.batch {
-                        batch.done = done;
-                    }
-                }
-                Message::BatchDone(report) => {
-                    let total = self.batch.take().map_or(0, |b| b.total);
-                    self.notice = Some(batch_summary(&report, total));
-                }
                 _ => {}
             }
         }
@@ -381,7 +337,7 @@ impl App {
         self.undo_keys(ui);
 
         egui::Panel::top("bar")
-            .exact_size(50.0)
+            .exact_size(BAR_HEIGHT)
             .frame(egui::Frame::new().fill(Color32::BLACK).inner_margin(egui::Margin::symmetric(20, 0)))
             .show(ui, |ui| self.top_bar(ui));
         egui::Panel::left("controls")
@@ -397,7 +353,6 @@ impl App {
             .frame(egui::Frame::new().fill(Color32::BLACK))
             .show(ui, |ui| self.result(ui));
         self.export_window();
-        self.batch_window();
 
         if self.loaded.is_some() {
             let (held, now) = ui.input(|i| (i.pointer.any_down(), i.time));
@@ -441,28 +396,36 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         ui.visuals_mut().override_text_color = Some(Color32::WHITE);
+        // No buttons: the window has its own title bar, or is in full screen.
+        let buttons = self.window_buttons.filter(|width| *width > 0.0);
+        if buttons.is_some() {
+            // Under the buttons and the text, so those come first.
+            let bar = ui.interact(ui.max_rect(), ui.scope_id().with("move"), egui::Sense::click_and_drag());
+            if bar.double_clicked() {
+                let zoomed = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!zoomed));
+            } else if bar.drag_started_by(egui::PointerButton::Primary) {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+        }
         ui.horizontal_centered(|ui| {
+            if let Some(width) = buttons {
+                ui.add_space(width / ui.ctx().zoom_factor() - 8.0);
+            }
             let button = |text| {
                 egui::Button::new(text).fill(Color32::from_gray(45)).min_size(vec2(0.0, 30.0))
+                    // Or dragging from a button would move the window.
+                    .sense(Sense::click_and_drag())
             };
             ui.add(egui::Image::new((self.icon.id(), Vec2::splat(ICON_SIZE))).alt_text("App icon"));
             ui.add_space(4.0);
-            ui.label(RichText::new(TITLE).size(18.0).strong());
-            ui.add_space(12.0);
-            let loaded = self.loaded.is_some();
-            if ui.add_enabled(loaded && self.history.can_undo(), button("Undo")).clicked() {
-                self.undo();
-            }
-            if ui.add_enabled(loaded && self.history.can_redo(), button("Redo")).clicked() {
-                self.redo();
-            }
+            ui.add(egui::Label::new(RichText::new(TITLE).size(18.0).strong()).selectable(false));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let idle = !self.exporting && !self.loading && self.batch.is_none();
-                if ui.add_enabled(loaded && idle, button("Export Image")).clicked() {
+                ui.add(egui::Label::new(RichText::new(VERSION).weak()).selectable(false));
+                ui.add_space(4.0);
+                let ready = self.loaded.is_some() && !self.exporting && !self.loading;
+                if ui.add_enabled(ready, button("Export Image")).clicked() {
                     self.export_dialog = true;
-                }
-                if ui.add_enabled(loaded && idle, button("Export Folder")).clicked() {
-                    self.batch_dialog = Some(BatchDialog::default());
                 }
                 if ui.add_enabled(!self.loading, button("Import Image")).clicked() {
                     let picked = rfd::FileDialog::new()
@@ -840,27 +803,17 @@ impl App {
             "Loading Image...".to_owned()
         } else if self.exporting {
             "Exporting at Full Resolution...".to_owned()
-        } else if let Some(batch) = &self.batch {
-            format!("Exporting photo {} of {}...", (batch.done + 1).min(batch.total), batch.total)
         } else {
             return;
         };
         ui.painter().rect_filled(area, CornerRadius::ZERO, Color32::from_black_alpha(80));
-        let height = if self.batch.is_some() { 130.0 } else { 100.0 };
-        let window = Rect::from_center_size(area.center(), vec2(280.0, height));
+        let window = Rect::from_center_size(area.center(), vec2(280.0, 100.0));
         ui.painter().rect_filled(window, CornerRadius::same(10), ui.visuals().panel_fill);
         ui.scope_builder(egui::UiBuilder::new().max_rect(window.shrink(18.0)), |ui| {
             ui.vertical_centered(|ui| {
                 ui.spinner();
                 ui.add_space(6.0);
                 ui.label(message);
-                if let Some(batch) = &self.batch {
-                    let stopping = batch.cancel.load(Ordering::Relaxed);
-                    let label = if stopping { "Stopping..." } else { "Stop" };
-                    if ui.add_enabled(!stopping, egui::Button::new(label)).clicked() {
-                        batch.cancel.store(true, Ordering::Relaxed);
-                    }
-                }
             });
         });
     }
@@ -1108,88 +1061,19 @@ impl App {
             .set_file_name(format!("{name}.{extension}"))
             .save_file()
     }
-
-    fn batch_window(&mut self) {
-        let Some(dialog) = &mut self.batch_dialog else { return };
-        let mut start = false;
-        let mut close = false;
-        let mut error = None;
-        let response = egui::Modal::new(egui::Id::unique("batch")).show(&self.ctx, |ui| {
-            ui.set_width(380.0);
-            ui.heading("Export Folder");
-            ui.label("Applies the current settings to every photo in a folder.");
-            ui.add_space(8.0);
-            let folder = |ui: &mut Ui, label: &str, current: &Option<PathBuf>| {
-                let mut picked = None;
-                ui.horizontal(|ui| {
-                    if ui.button(label).clicked() {
-                        picked = rfd::FileDialog::new().pick_folder();
-                    }
-                    let name = current.as_ref().map(|p| p.display().to_string());
-                    ui.add(egui::Label::new(name.unwrap_or_else(|| "Not chosen".into())).truncate());
-                });
-                picked
-            };
-            if let Some(source) = folder(ui, "Photos From...", &dialog.source) {
-                match batch::photos_in(&source) {
-                    Ok(photos) => {
-                        dialog.photos = photos;
-                        dialog.source = Some(source);
-                    }
-                    Err(e) => error = Some(e),
-                }
-            }
-            if let Some(destination) = folder(ui, "Save To...", &dialog.destination) {
-                dialog.destination = Some(destination);
-            }
-            if dialog.source.is_some() {
-                ui.label(match dialog.photos.len() {
-                    0 => "There are no photos in this folder.".to_owned(),
-                    1 => "1 photo".to_owned(),
-                    n => format!("{n} photos"),
-                });
-            }
-            ui.add_space(8.0);
-            Self::export_choices(ui, &mut self.choices, true);
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                let ready = !dialog.photos.is_empty() && dialog.destination.is_some();
-                start = ui.add_enabled(ready, egui::Button::new("Export All")).clicked();
-                close = ui.button("Cancel").clicked();
-            });
-        });
-        let dismissed = close || response.should_close() || error.is_some();
-        if let Some(error) = error {
-            self.notice = Some(Err(error));
-        }
-        if !(start || dismissed) {
-            return;
-        }
-        let dialog = self.batch_dialog.take();
-        if let (true, Some(BatchDialog { photos, destination: Some(to), .. })) = (start, dialog) {
-            self.export_batch(photos, to, self.choices.options());
-        }
-    }
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        if let Some(bar) = &self.title_bar {
+            let full_screen = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            self.window_buttons = Some(bar.buttons_width(full_screen));
+        }
         self.show(ui);
         if let Some(turns) = &self.renderer.turns {
             turns.window(ui);
         }
-    }
-}
-
-fn batch_summary(report: &Report, total: usize) -> Result<String, String> {
-    let mut text = format!("Exported {} of {total} photos.", report.saved);
-    if report.cancelled {
-        text += " Stopped.";
-    }
-    match report.problems.as_slice() {
-        [] => Ok(text),
-        [only] => Err(format!("{text} {only}")),
-        [first, rest @ ..] => Err(format!("{text} {first} And {} more problems.", rest.len())),
     }
 }
 
