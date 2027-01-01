@@ -5,6 +5,10 @@ pictures and panoramas.
 
 ### [⬇ Download the app for Mac, Windows or Linux](https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor/releases/latest)
 
+![The app on a Mac: a round fisheye photo of a rocket at the left, and the virtual camera picture made from it at the right](assets/screenshot.webp)
+
+*Photo: [NASA/Joel Kowsky](https://commons.wikimedia.org/wiki/File:Artemis_II_Rollout_(NHQ202601170035).jpg), public domain.*
+
 ## Download
 
 Open the [latest release](https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor/releases/latest)
