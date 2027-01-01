@@ -6,6 +6,7 @@ use egui_kittest::{Harness, kittest::Queryable as _};
 use fisheye_processor::app::{App, MIN_SIZE};
 use fisheye_processor::geometry::{EdgeAim, Lens, Projection, Side};
 use fisheye_processor::settings::Mode;
+use fisheye_processor::updates::Version;
 use fisheye_processor::{export::{Format, Options}, import};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -98,7 +99,7 @@ fn the_bar_replaces_the_mac_title_bar() {
     let name = ui.get_by_label("Ben's Fisheye Processor").rect();
     let import = ui.get_by_label("Import Image").rect();
     assert!(name.right() < import.left(), "{name} {import}");
-    let version = ui.get_by_label(concat!("v", env!("CARGO_PKG_VERSION"))).rect();
+    let version = ui.get_by_label(VERSION_MENU).rect();
     assert!(version.left() > ui.get_by_label("Export Image").rect().right());
     screenshot(&mut ui, "19-mac-title-bar");
 
@@ -240,10 +241,10 @@ fn lines_upright_at_the_edge() {
 
 #[test]
 fn lens_is_remembered_and_survives_a_reset() {
-    let file = root().join("target/interface/lens.txt");
-    let _ = std::fs::remove_file(&file);
+    let folder = root().join("target/interface/remembered-lens");
+    let _ = std::fs::remove_dir_all(&folder);
     let mut ui = start();
-    app(&mut ui).remember_in(file.clone());
+    app(&mut ui).remember_in(folder.clone());
     open(&mut ui, &root().join("tests/fixtures/source.png"));
     let before = screenshot(&mut ui, "17-lens-usual");
     app(&mut ui).settings.lens = Lens::Equisolid;
@@ -254,8 +255,82 @@ fn lens_is_remembered_and_survives_a_reset() {
     assert_eq!(app(&mut ui).settings.lens, Lens::Equisolid);
 
     let mut ui = start();
-    app(&mut ui).remember_in(file);
+    app(&mut ui).remember_in(folder);
     assert_eq!(app(&mut ui).settings.lens, Lens::Equisolid);
+}
+
+const VERSION_MENU: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+
+fn wait_for_answer(ui: &mut Ui) {
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(20));
+        ui.run_steps(1);
+    }
+}
+
+#[test]
+fn offers_updates_unless_turned_off() {
+    const SWITCH: &str = "Check for updates when the app opens";
+    const UPDATE: &str = "Update to v99.10.10";
+    let newer = || Ok(Version(99, 10, 10));
+    let folder = root().join("target/interface/remembered-updates");
+    let _ = std::fs::remove_dir_all(&folder);
+    // In the smallest window, with the Mac's window buttons.
+    let launch = |latest| {
+        let mut ui = start();
+        ui.set_size(MIN_SIZE);
+        app(&mut ui).window_buttons = Some(80.0);
+        app(&mut ui).remember_in(folder.clone());
+        app(&mut ui).look_for_updates(latest);
+        wait_for_answer(&mut ui);
+        ui
+    };
+    let offered = |ui: &Ui| ui.query_by_label(UPDATE).is_some();
+    let open_menu = |ui: &mut Ui| {
+        ui.get_by_label(VERSION_MENU).click();
+        ui.run_steps(3);
+    };
+    let check_now = |ui: &mut Ui| {
+        ui.get_by_label("Check now").click();
+        wait_for_answer(ui);
+    };
+
+    let mut ui = launch(newer);
+    let (name, update) = (ui.get_by_label("Ben's Fisheye Processor").rect(), ui.get_by_label(UPDATE).rect());
+    assert!(name.right() < update.left(), "{name} {update}");
+    screenshot(&mut ui, "20-update");
+    ui.get_by_label(UPDATE).click();
+    ui.step();
+    assert!(ui.output().platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::OpenUrl(to) if to.url == fisheye_processor::updates::PAGE)
+    }));
+
+    let mut ui = launch(|| Ok(Version::current()));
+    assert!(!offered(&ui));
+    open_menu(&mut ui);
+    check_now(&mut ui);
+    screenshot(&mut ui, "21-update-menu");
+    ui.get_by_label("You have the latest version.");
+
+    // Offline: silent on launch, but says so when asked.
+    let mut ui = launch(|| Err("offline".into()));
+    assert!(!offered(&ui));
+    open_menu(&mut ui);
+    assert!(ui.query_by_label("Could not check. Are you online?").is_none());
+    check_now(&mut ui);
+    ui.get_by_label("Could not check. Are you online?");
+    ui.get_by_label(SWITCH).click();
+    ui.run_steps(2);
+
+    // Off is remembered, and "Check now" still works.
+    let mut ui = launch(newer);
+    assert!(!offered(&ui));
+    open_menu(&mut ui);
+    check_now(&mut ui);
+    assert!(offered(&ui));
+    ui.get_by_label(SWITCH).click();
+    ui.run_steps(2);
+    assert!(offered(&launch(newer)));
 }
 
 #[test]

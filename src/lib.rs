@@ -17,3 +17,4 @@ pub mod settings;
 #[cfg(target_os = "macos")]
 pub mod title_bar;
 pub mod turns;
+pub mod updates;

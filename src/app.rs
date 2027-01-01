@@ -8,6 +8,7 @@ use crate::geometry::{
 use crate::metadata::Metadata;
 use crate::render::{Photo, Renderer};
 use crate::settings::{History, Mode, Settings};
+use crate::updates::{self, Version};
 use crate::{detect, import, panorama, preferences};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke,
@@ -18,9 +19,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
 pub const TITLE: &str = "Ben's Fisheye Processor";
+/// The version, which opens a small menu.
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 /// Smallest window in which the bar's buttons fit.
 pub const MIN_SIZE: Vec2 = vec2(800.0, 650.0);
+const UPDATE_BLUE: Color32 = Color32::from_rgb(0, 92, 138);
 const RED: Color32 = Color32::from_rgb(255, 40, 40);
 /// Side of the icon in the top bar.
 const ICON_SIZE: f32 = 32.0;
@@ -47,6 +50,8 @@ enum Message {
     Analyzed(u64, Result<Distortion, String>),
     Panorama(u64, PreviewKey, Result<RgbaImage, String>),
     Exported(Result<PathBuf, String>),
+    /// Whether the user asked, and the newest version.
+    Latest(bool, Result<Version, String>),
 }
 
 /// What a preview was made from; it is redone only when this changes.
@@ -88,6 +93,16 @@ impl ExportChoices {
     }
 }
 
+/// What is known about newer versions.
+#[derive(Clone, Copy, PartialEq)]
+enum Update {
+    Unknown,
+    Checking,
+    UpToDate,
+    Available(Version),
+    Failed,
+}
+
 #[derive(Clone, Copy)]
 enum CircleDrag {
     /// Offset from the pointer to the centre, in photo pixels.
@@ -122,7 +137,11 @@ pub struct App {
     choices: ExportChoices,
     export_dialog: bool,
     notice: Option<Result<String, String>>,
-    /// Where the lens is remembered, and what was last saved there.
+    /// Asks for the newest version. Not set in tests, which stay off the internet.
+    latest: Option<fn() -> Result<Version, String>>,
+    check_updates: bool,
+    update: Update,
+    /// The folder where choices are remembered, and the lens last saved there.
     remembered: Option<(PathBuf, Lens)>,
     sender: mpsc::Sender<Message>,
     receiver: mpsc::Receiver<Message>,
@@ -169,6 +188,9 @@ impl App {
             choices: ExportChoices { png: false, quality: 90, location: false },
             export_dialog: false,
             notice: None,
+            latest: None,
+            check_updates: true,
+            update: Update::Unknown,
             remembered: None,
             sender,
             receiver,
@@ -178,20 +200,46 @@ impl App {
         })
     }
 
-    /// Uses the lens saved in this file, and saves it there when it changes.
-    pub fn remember_in(&mut self, file: PathBuf) {
-        self.settings.lens = preferences::load(&file);
+    /// Uses the choices saved in this folder, and saves them there when they change.
+    pub fn remember_in(&mut self, folder: PathBuf) {
+        self.settings.lens = preferences::lens(&folder);
+        self.check_updates = preferences::check_updates(&folder);
         self.history.restart(self.settings);
-        self.remembered = Some((file, self.settings.lens));
+        self.remembered = Some((folder, self.settings.lens));
+    }
+
+    /// Called once, on launch: checks for updates if the user allows it.
+    pub fn look_for_updates(&mut self, latest: fn() -> Result<Version, String>) {
+        self.latest = Some(latest);
+        if self.check_updates {
+            self.ask_for_latest(false);
+        }
+    }
+
+    /// `asked` is whether the user asked for this check, and so wants to hear
+    /// that it failed.
+    fn ask_for_latest(&mut self, asked: bool) {
+        let Some(latest) = self.latest else { return };
+        self.update = Update::Checking;
+        self.in_background(move || Message::Latest(asked, latest()));
+    }
+
+    fn set_check_updates(&mut self, check: bool) {
+        self.check_updates = check;
+        if let Some((folder, _)) = &self.remembered
+            && let Err(error) = preferences::save_check_updates(folder, check)
+        {
+            self.notice = Some(Err(format!("This choice could not be remembered: {error}")));
+        }
     }
 
     fn save_lens(&mut self) {
         let lens = self.settings.lens;
-        if let Some((file, saved)) = &mut self.remembered
+        if let Some((folder, saved)) = &mut self.remembered
             && *saved != lens
         {
             *saved = lens;
-            if let Err(error) = preferences::save(file, lens) {
+            if let Err(error) = preferences::save_lens(folder, lens) {
                 self.notice = Some(Err(format!("The lens could not be remembered: {error}")));
             }
         }
@@ -314,6 +362,14 @@ impl App {
                         }
                     }
                 }
+                Message::Latest(asked, result) => {
+                    self.update = match result {
+                        Ok(latest) if latest > Version::current() => Update::Available(latest),
+                        Ok(_) => Update::UpToDate,
+                        Err(_) if asked => Update::Failed,
+                        Err(_) => Update::Unknown,
+                    };
+                }
                 Message::Exported(result) => {
                     self.exporting = false;
                     self.notice = Some(result.map(|path| format!("Saved to {}", path.display())));
@@ -412,7 +468,7 @@ impl App {
             if let Some(width) = buttons {
                 ui.add_space(width / ui.ctx().zoom_factor() - 8.0);
             }
-            let button = |text| {
+            let button = |text: &str| {
                 egui::Button::new(text).fill(Color32::from_gray(45)).min_size(vec2(0.0, 30.0))
                     // Or dragging from a button would move the window.
                     .sense(Sense::click_and_drag())
@@ -421,7 +477,30 @@ impl App {
             ui.add_space(4.0);
             ui.add(egui::Label::new(RichText::new(TITLE).size(18.0).strong()).selectable(false));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(VERSION).weak()).selectable(false));
+                let version = ui
+                    .add(button(VERSION).fill(Color32::TRANSPARENT))
+                    .on_hover_text("Updates");
+                egui::Popup::menu(&version)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        let mut check = self.check_updates;
+                        if ui.checkbox(&mut check, "Check for updates when the app opens").changed() {
+                            self.set_check_updates(check);
+                        }
+                        ui.horizontal(|ui| {
+                            let idle = self.update != Update::Checking;
+                            if ui.add_enabled(idle, egui::Button::new("Check now")).clicked() {
+                                self.ask_for_latest(true);
+                            }
+                            match self.update {
+                                Update::Unknown => {}
+                                Update::Checking => _ = ui.weak("Checking..."),
+                                Update::UpToDate => _ = ui.weak("You have the latest version."),
+                                Update::Available(version) => _ = ui.weak(format!("v{version} is available.")),
+                                Update::Failed => _ = ui.weak("Could not check. Are you online?"),
+                            }
+                        });
+                    });
                 ui.add_space(4.0);
                 let ready = self.loaded.is_some() && !self.exporting && !self.loading;
                 if ui.add_enabled(ready, button("Export Image")).clicked() {
@@ -433,6 +512,12 @@ impl App {
                         .pick_file();
                     if let Some(path) = picked {
                         self.import(path);
+                    }
+                }
+                if let Update::Available(version) = self.update {
+                    let update = ui.add(button(&format!("Update to v{version}")).fill(UPDATE_BLUE));
+                    if update.on_hover_text("Opens the download page in your browser").clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(updates::PAGE));
                     }
                 }
             });

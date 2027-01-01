@@ -70,6 +70,10 @@ Linux (`.github/workflows/build.yml`).
   location is left out unless you ask for it.
 - **Full resolution.** The long side of a virtual camera export matches the
   photo's. Panoramas are at most about 40,000 pixels wide.
+- **Updates.** When it opens, the app asks GitHub whether there is a newer version. If
+  so, an *Update* button opens the download page in your browser; the app never
+  downloads or installs anything itself. Nothing about you, your computer or your
+  photos is sent. Click the version number to turn this off or to check now.
 - **Everything included.** No subscription and no watermark.
 
 ## Code
@@ -83,7 +87,8 @@ Linux (`.github/workflows/build.yml`).
 | `src/detect.rs` | Finding the fisheye circle |
 | `src/import.rs`, `src/export.rs`, `src/metadata.rs` | Reading and writing photos and their details |
 | `src/settings.rs` | What the user can set, the resulting picture, undo |
-| `src/preferences.rs` | Remembering the lens type |
+| `src/preferences.rs` | Remembering the lens type and the choice about updates |
+| `src/updates.rs` | Finding the newest version |
 | `src/title_bar.rs` | Merging the app's bar with the window's title bar on a Mac |
 | `src/turns.rs` | Avoiding a Windows crash on computers without a graphics card |
 | `src/app.rs` | The interface |
@@ -91,3 +96,8 @@ Linux (`.github/workflows/build.yml`).
 `tests/straight_edges.rs` compares pictures of a known scene with what an ideal
 camera would see. `tests/matches_swift_app.rs` compares the output with reference images made by
 running the Swift app's own rendering code.
+
+## License
+
+Copyright (C) 2026 Benoit Lefebvre. This app is free software under the
+[GNU General Public License, version 3](LICENSE). It comes with no warranty.

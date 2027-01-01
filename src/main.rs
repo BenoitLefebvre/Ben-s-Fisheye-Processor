@@ -3,7 +3,7 @@
 
 use eframe::egui;
 use fisheye_processor::app::{App, MIN_SIZE, TITLE};
-use fisheye_processor::preferences;
+use fisheye_processor::{preferences, updates};
 
 fn main() -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
@@ -32,9 +32,10 @@ fn main() -> eframe::Result {
             {
                 app.title_bar = fisheye_processor::title_bar::TitleBar::new(cc);
             }
-            if let Some(file) = preferences::file() {
-                app.remember_in(file);
+            if let Some(folder) = preferences::folder() {
+                app.remember_in(folder);
             }
+            app.look_for_updates(updates::latest);
             if let Some(path) = photo {
                 app.import(path);
             }
