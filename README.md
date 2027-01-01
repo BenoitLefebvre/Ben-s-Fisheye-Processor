@@ -3,7 +3,7 @@
 An app for Mac, Windows and Linux, written in Rust, that turns fisheye photos into virtual camera
 pictures and panoramas.
 
-### [⬇ Download the app for Mac, Windows or Linux](https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor/releases/latest)
+[![Download the app for Mac, Windows and Linux](assets/download.svg)](https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor/releases/latest)
 
 ![The app on a Mac: a round fisheye photo of a rocket at the left, and the virtual camera picture made from it at the right](assets/screenshot.webp)
 

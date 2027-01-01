@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="340" height="76" viewBox="0 0 340 76" role="img" aria-label="Download the app for Mac, Windows and Linux">
+  <rect width="340" height="76" rx="12" fill="#1f883d"/>
+  <path d="M42 20v24M31 34l11 11 11-11M28 55h28" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="#fff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+    <text x="78" y="36" font-size="24" font-weight="700">Download the app</text>
+    <text x="78" y="58" font-size="15">Free for Mac, Windows and Linux</text>
+  </g>
+</svg>
