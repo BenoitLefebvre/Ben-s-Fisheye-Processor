@@ -169,3 +169,17 @@ fn details_are_kept_and_location_is_optional() {
     export::save(&image, export::Format::Png, None, &png).unwrap();
     assert!(Metadata::read(&png).to_exif(true).is_none());
 }
+
+#[test]
+fn shrinking_leaves_no_dots() {
+    let renderer = Renderer::new().unwrap();
+    for side in [900, 3000] {
+        let photo = renderer.upload(&RgbaImage::from_pixel(side, side, Rgba([200, 200, 200, 255])));
+        for (height, rotation) in [(50, [0.0; 2]), (50, [0.3, 0.3]), (120, [-0.2, 0.3]), (375, [0.3, -0.1])] {
+            let settings = Settings { rotation, focal_length: 24.0, ..Default::default() };
+            let picture = settings.render_camera(&renderer, &photo, (height * 4 / 3, height)).unwrap();
+            let wrong = picture.pixels().filter(|p| p.0[0].abs_diff(200) > 2).count();
+            assert_eq!(wrong, 0, "{side} shrunk to {height}, aimed at {rotation:?}");
+        }
+    }
+}

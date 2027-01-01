@@ -46,7 +46,11 @@ impl Renderer {
             })
             .await
             .map_err(|e| format!("No usable graphics card was found: {e}"))?;
-        let in_software = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        let info = adapter.get_info();
+        let in_software = info.device_type == wgpu::DeviceType::Cpu;
+        // Linux's drawing software leaves black dots when it shrinks a photo
+        // with this on.
+        let anisotropy = if in_software && info.backend == wgpu::Backend::Vulkan { 1 } else { 8 };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("fisheye"),
@@ -94,7 +98,7 @@ impl Renderer {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: 8,
+            anisotropy_clamp: anisotropy,
             ..Default::default()
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
