@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ben's Fisheye Processor: straighten circular fisheye photos</title>
+<meta name="description" content="Free app for Mac, Windows and Linux that turns circular fisheye photos into normal perspective pictures and panoramas (defish). Try it in your browser.">
+<link rel="canonical" href="https://benoitlefebvre.github.io/Ben-s-Fisheye-Processor/">
+<link rel="icon" type="image/png" href="icon.png">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Straighten round fisheye photos">
+<meta property="og:description" content="Free app for Mac, Windows and Linux. Try it in your browser.">
+<meta property="og:url" content="https://benoitlefebvre.github.io/Ben-s-Fisheye-Processor/">
+<meta property="og:image" content="https://benoitlefebvre.github.io/Ben-s-Fisheye-Processor/preview.jpg">
+<meta property="og:image:alt" content="A round fisheye photo of a rocket, next to the straightened picture made from it">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Ben's Fisheye Processor","description":"Turns circular fisheye photos into normal perspective pictures and panoramas.","applicationCategory":"MultimediaApplication","operatingSystem":"macOS, Windows, Linux","url":"https://benoitlefebvre.github.io/Ben-s-Fisheye-Processor/","downloadUrl":"https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor/releases/latest","license":"https://www.gnu.org/licenses/gpl-3.0.html","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+</script>
+<link rel="preload" href="jost.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top wrap">
+  <a class="name" href="./"><img src="icon.png" alt="" width="40" height="40">Ben's Fisheye Processor</a>
+  <a href="https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor">Source code on GitHub</a>
+</header>
+
+<main>
+<section class="hero wrap">
+  <h1>Straighten round fisheye photos</h1>
+  <div class="pitch">
+    <p>Aim a virtual camera anywhere in a 180° photo and save what it sees as a normal picture. Free, for Mac, Windows and Linux.</p>
+    <a class="button" href="https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor/releases/latest">Download the app</a>
+  </div>
+
+  <div class="round" id="round">
+    <img src="fisheye.webp" width="2400" height="2400" alt="Round fisheye photo of NASA's Artemis II rocket inside its tall assembly building. The building bends around the edge.">
+    <svg viewBox="0 0 1 1" aria-hidden="true"><path id="frame"/></svg>
+  </div>
+  <div class="straight">
+    <img src="straight.webp" width="1280" height="960" alt="The middle of the same photo, straightened: the rocket and the building's beams are straight.">
+    <canvas id="view" hidden tabindex="0" role="application" aria-label="Straightened view. Arrow keys look around, plus and minus zoom."></canvas>
+  </div>
+  <p class="hint">The original photo</p>
+  <div class="controls" id="controls" hidden>
+    <span>Drag either picture to look around</span>
+    <label>Zoom <input id="zoom" type="range" min="24" max="85" value="24"></label>
+    <button id="reset" type="button">Reset view</button>
+  </div>
+</section>
+
+<section class="panorama">
+  <div class="wrap intro">
+    <img src="fisheye-panorama.webp" width="480" height="480" loading="lazy" alt="Round fisheye photo looking up from a launch pit at the engines of a Soyuz rocket">
+    <div>
+      <h2>Or unroll it into a panorama</h2>
+      <p>Point the lens at the sky and everything around you lands in one shot. The app unrolls that circle into a wide strip, up to about 40,000 pixels across.</p>
+    </div>
+  </div>
+  <img class="strip" src="panorama.webp" loading="lazy" alt="Wide panorama made by the app from the round photo: the launch pit walls, a green tower and the rocket's engines">
+</section>
+
+<section class="app wrap">
+  <h2>What you can do in the app</h2>
+  <img src="screenshot.webp" width="1800" height="1290" loading="lazy" alt="The app on a Mac, with the round photo and controls at the left and the virtual camera picture at the right">
+  <dl>
+    <div><dt>Keep buildings upright</dt><dd>Slide the frame along the edge of the photo like a shift lens, so vertical lines stay vertical.</dd></div>
+    <div><dt>Match your lens</dt><dd>Choose equidistant, equisolid, stereographic or orthographic. The app remembers it.</dd></div>
+    <div><dt>Level the horizon</dt><dd>Turn the picture with a slider and check it against a grid.</dd></div>
+    <div><dt>Export at full resolution</dt><dd>The long side matches your photo's. The date, camera and lens are kept; the location is left out unless you ask for it.</dd></div>
+    <div><dt>Keep your photos to yourself</dt><dd>Everything happens on your computer. There is no account, subscription or watermark.</dd></div>
+  </dl>
+</section>
+
+<section class="get" id="download">
+  <div class="wrap">
+    <h2>Download</h2>
+    <p>Choose the file for your computer on the release page. The app isn't signed by Apple or Microsoft yet, so your computer may ask you to confirm the first time.</p>
+    <div class="systems">
+      <div><h3>Mac</h3><p>Apple silicon (M1 or later)</p><p>Get the file ending in <b>arm64.zip</b>, move the app to Applications and open it. If macOS blocks it, go to System Settings, Privacy &amp; Security, and click Open Anyway.</p></div>
+      <div><h3>Windows</h3><p>64-bit Intel or AMD</p><p>Get the file ending in <b>windows-x86_64.zip</b>, unzip it and open the app. If Windows shows a warning, click More info, then Run anyway.</p></div>
+      <div><h3>Linux</h3><p>64-bit Intel or AMD, Ubuntu 22.04 or newer</p><p>Get the file ending in <b>linux-x86_64.tar.gz</b>, unpack it and run <b>./install.sh</b> to add it to your applications menu.</p></div>
+    </div>
+    <a class="button" href="https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor/releases/latest">Download the app</a>
+    <p class="note">Opens JPEG, PNG, TIFF, GIF, BMP and JPEG 2000 photos, and HEIC on a Mac.</p>
+  </div>
+</section>
+</main>
+
+<footer class="wrap">
+  <p>Copyright 2026 Benoit Lefebvre. Free software under the <a href="https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor/blob/main/LICENSE">GNU GPL, version 3</a>. Found a problem? <a href="https://github.com/BenoitLefebvre/Ben-s-Fisheye-Processor/issues">Report it on GitHub</a>.</p>
+  <p>Photos: NASA/Joel Kowsky, public domain (<a href="https://commons.wikimedia.org/wiki/File:Artemis_II_Rollout_(NHQ202601170035).jpg">Artemis II</a>, <a href="https://commons.wikimedia.org/wiki/File:Expedition_73_Soyuz_Rollout_(NHQ202504050009).jpg">Soyuz</a>). NASA does not endorse this app.</p>
+</footer>
+<script src="demo.js"></script>
+</body>
+</html>
